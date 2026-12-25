@@ -53,6 +53,16 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 MCP 服务器使用 stdio 传输：命令为 `TFTBridge.exe` 的绝对路径，参数 `--mcp`。四个工具均只读本地缓存，不启动主窗口、不联网、不调用模型。
 
+## 发布新版本
+
+```powershell
+.\release.ps1 3.8.0      # 更新版本号 → 构建 → 测试 → 提交 → 打 tag → 推送
+.\release.ps1 3.8.0 -NoPush    # 只在本地提交和打 tag，不推送
+.\release.ps1 3.8.0 -SkipTests # 跳过单元测试
+```
+
+脚本会同步更新 `UI.cs`、`README.md`、`使用指南.md`、`installer\TFTCoach.iss`、`installer\安装说明.txt` 中的版本号，并在推送 `v3.8.0` tag 后由 GitHub Actions 自动构建、打包便携版 zip 并创建 Release。完整安装包（含 Qwen3-VL 模型，约 2.2 GB）超过 GitHub 单附件 2 GB 上限，需要另行拆分或精简后手动上传。推送前本机需能访问 GitHub（仓库配置了 `http.proxy=127.0.0.1:7890`）。
+
 ## 数据来源与许可
 
 - 阵容统计来自 [OP.GG](https://op.gg/zh-cn/tft/meta-trends/comps)，英雄、装备、羁绊与强化符文资料来自腾讯国服 CDN（见 `使用指南.md`）。
