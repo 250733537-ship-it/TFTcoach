@@ -1,0 +1,9 @@
+# 弈册 3.4 本机视觉组件
+
+- [ONNX Runtime 1.22.1](https://github.com/microsoft/onnxruntime/releases/tag/v1.22.1) 使用 Windows x64 CPU 运行库。许可见 `LICENSE` 及 `ThirdPartyNotices.txt`。程序加载前验证 onnxruntime.dll 的 SHA-256。
+- 定位模型使用 [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics/tree/v8.3.221) 的轻量结构。相关许可见 `YOLO-LICENSE.txt`。单检测头模型在本机从头训练，输入是合成的界面血条、背景和干扰图形。模型仅区分友军和敌方血条。
+- 训练脚本和版本清单在开发目录 `work/yolo/train.py` 和 `work/yolo/deps-versions.txt`。使用 PyTorch 2.7.1 CPU、Ultralytics 8.3.221、ONNX 1.17.0。用 576 张合成图训练 26 轮，留 32 张合成图用于训练过程检查。开发版模型文件为 `bars.onnx`，特征库为 `features.bin`，两者均嵌入主程序。
+- 弈子用局部梯度和颜色特征比对。S19 初始样本来自其他公开玩家帖 [4289203](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4289203&page=1)、[4289297](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4289297&page=1)、[4288655](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4288655&page=1)、[4288810](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4288810&page=1)、[4291811](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4291811&page=1) 和 [4285534](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4285534&page=1)。标注可能有误。羁绊图标来自腾讯[职业资料](https://game.gtimg.cn/images/lol/act/img/tft/js/job.js)和[种族资料](https://game.gtimg.cn/images/lol/act/img/tft/js/race.js)。开发目录中 `work/yolo/Pack.cs` 将这些资料转为特征。
+- 3.4 新增 [4293297](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4293297&page=1)、[4294342](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4294342&page=1) 和 [4294157](https://gall.dcinside.com/mgallery/board/view/?id=tft&no=4294157&page=1) 的标注。新版用 `work/identity/refs.tsv` 和 `work/identity/Pack.cs` 生成 55 份特征，共 28 个不同名字。爵士乐复测图 4290031 未用来提取模板。
+- 伤害统计左列的头像比对读取内置图标和程序同步的补充图标。棋盘上的 3D 外观识别、羁绊印证、相邻帧跟踪分别依赖棋子外观、左侧激活人数和位置变化。上一轮出战头像不会补成当前场上名单。自动学习只在本局内存中生效。
+- 便携包不含训练环境、实战截图、游戏采集记录、跨局外观、个人设置或 DSH 会话。使用者可在不安装 Python 和 Qwen 的情况下运行 CPU 识别。
