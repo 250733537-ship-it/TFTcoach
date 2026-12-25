@@ -1,5 +1,5 @@
 ﻿#define ProductName "弈册 TFTCoach"
-#define ProductVersion "3.7.0"
+#define ProductVersion "3.8.0"
 #define Program "TFTCoach.exe"
 
 [Setup]

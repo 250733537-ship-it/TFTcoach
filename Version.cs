@@ -6,5 +6,5 @@ using System.Reflection;
 [assembly: AssemblyFileVersion(AppVersion.Number + ".0")]
 
 internal static class AppVersion {
-    internal const string Number = "3.7.0";
+    internal const string Number = "3.8.0";
 }
