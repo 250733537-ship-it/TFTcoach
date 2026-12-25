@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -16,68 +16,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - name: Build
         shell: powershell
         run: .\build.ps1
-
-      - name: Unit tests
+      - name: Package and generate SHA-256 manifest
         shell: powershell
-        run: |
-          $fx = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-          $refs = @(
-            '/r:System.Runtime.dll',
-            '/r:System.Runtime.WindowsRuntime.dll',
-            '/r:System.Runtime.InteropServices.WindowsRuntime.dll',
-            '/r:System.Drawing.dll',
-            '/r:System.IO.Compression.dll',
-            '/r:System.Xaml.dll',
-            "/r:$fx\WPF\PresentationCore.dll",
-            "/r:$fx\WPF\PresentationFramework.dll",
-            "/r:$fx\WPF\WindowsBase.dll"
-          )
-          New-Item -ItemType Directory -Path work\ci-test -Force | Out-Null
-          & "$fx\csc.exe" /nologo /optimize+ /platform:x64 /codepage:65001 /out:work\ci-test\Tests.exe /r:System.Web.Extensions.dll @refs /resource:seed.json,seed Data.cs Formations.cs Bridge.cs Tests.cs
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Push-Location work\ci-test
-          & .\Tests.exe
-          $code = $LASTEXITCODE
-          Pop-Location
-          exit $code
-
-      - name: Package portable zip
-        shell: pwsh
-        run: |
-          $stage = 'dist\portable'
-          New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item TFTCoach.exe, TFTBridge.exe, '使用指南.md', '界面预览.png', '小窗预览.png', '实时教学预览.png', '海克斯教学预览.png', README.md, LICENSE -Destination $stage -Force
-          New-Item -ItemType Directory -Path "$stage\detector" -Force | Out-Null
-          Copy-Item 'detector\onnxruntime.dll', 'detector\LICENSE', 'detector\ThirdPartyNotices.txt', 'detector\YOLO-LICENSE.txt', 'detector\README.md' -Destination "$stage\detector" -Force
-          foreach ($f in 'stats-v2.json', 'extra-icons.zip') {
-            if (Test-Path $f) { Copy-Item $f $stage -Force }
-          }
-          $zip = 'dist\弈册-便携版.zip'
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $stage).Path, (Join-Path (Get-Location) $zip), [System.IO.Compression.CompressionLevel]::Optimal, $false, [System.Text.Encoding]::UTF8)
-
-      - name: Upload artifact
+        run: .\package.ps1
+      - name: Test application, update and rollback
+        shell: powershell
+        run: .\test-release.ps1
+      - name: Save tested release files
         uses: actions/upload-artifact@v4
         with:
           name: TFTCoach-portable
-          path: dist/弈册-便携版.zip
+          path: |
+            dist/TFTCoach-Windows-x64.zip
+            dist/TFTCoach-update.json
+          if-no-files-found: error
 
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    steps:
+      - name: Retrieve the tested files
+        uses: actions/download-artifact@v4
+        with:
+          name: TFTCoach-portable
+          path: dist
+      - name: Publish release with the tested manifest
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $asset = 'dist\弈册-便携版.zip'
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $asset --clobber
-          } else {
-            gh release create $tag $asset --title "TFTCoach $tag" --generate-notes
+          $manifest = 'dist/TFTCoach-update.json'
+          $asset = 'dist/TFTCoach-Windows-x64.zip'
+          $meta = Get-Content -Raw -LiteralPath $manifest -Encoding UTF8 | ConvertFrom-Json
+          if ($tag -cne "v$($meta.version)" -or (Get-FileHash -LiteralPath $asset).Hash -ne $meta.sha256) {
+            throw 'Build does not match the tag or digest'
           }
+          Set-Content -LiteralPath 'notes.md' -Encoding utf8NoBOM -Value $meta.notes
+          gh release create $tag $asset $manifest --verify-tag --title "弈册 TFTCoach $tag" --notes-file notes.md
+          if ($LASTEXITCODE) { throw 'Release not created. Check the release page before retrying.' }

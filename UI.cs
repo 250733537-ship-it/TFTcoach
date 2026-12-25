@@ -58,7 +58,7 @@ partial class Desk : Window {
     public Desk(bool test){
         if(!new[]{5,15,30,60}.Contains(pref.Minutes))pref.Minutes=30;timer.Interval=TimeSpan.FromMinutes(pref.Minutes);
         if(!File.Exists(Settings.FileName)&&(YoloCpu.Installed||VisionHost.Installed)&&Coach.DshPath()!="")pref.Mode=1;
-        if(pref.Mode<0||pref.Mode>2)pref.Mode=0;preview=test;Title="弈册   ·   云顶之弈助手   /   3.7.0";Background=ColorOf(Ink);Foreground=ColorOf(White);
+        if(pref.Mode<0||pref.Mode>2)pref.Mode=0;preview=test;Title="弈册   ·   云顶之弈助手   /   "+AppVersion.Number;Background=ColorOf(Ink);Foreground=ColorOf(White);
         FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
         MinWidth=970;MinHeight=580;Width=Math.Min(1260,SystemParameters.WorkArea.Width);Height=Math.Min(860,SystemParameters.WorkArea.Height);WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(21,14,21,12)};Content=root;
@@ -87,6 +87,11 @@ partial class Desk : Window {
         timer.Tick+=(s,e)=>{if(pref.Sync)Refresh();};
         if(!preview){if(pref.Sync)timer.Start();Loaded+=(s,e)=>{if(pref.Sync&&((DateTime.Now-DateTime.Parse(db.Time)).TotalMinutes>=pref.Minutes||IconBank.Missing(db)>0))Refresh();};}
         Closing+=(s,e)=>{
+            if(installHandoff){e.Cancel=true;return;}
+            if(updateCancel!=null){
+                updateCancel.Cancel();
+                if(downloading){exitAfterCancel=true;e.Cancel=true;return;}
+            }
             if(!closing){closing=true;if(liveRoot!=null)EndLive();}
             if(recordJob!=null){e.Cancel=true;StopRecording();}
         };
@@ -194,7 +199,7 @@ partial class Desk : Window {
                 if(chosen!=2)password.Clear();
                 Uri check;
                 if(!Uri.TryCreate(addr.Text.Trim(),UriKind.Absolute,out check)||check.Query!=""||check.Fragment!=""||check.UserInfo!=""||!(check.Scheme=="https"||check.Scheme=="http"&&check.IsLoopback))throw new Exception("请使用本机 HTTP 或 HTTPS 地址，不要附带密钥或查询参数");
-                var cfg=new Settings{Minutes=(int)interval.SelectedItem,Mode=chosen,Endpoint=addr.Text.Trim(),Model=model.Text.Trim(),Sync=auto.IsChecked==true};
+                var cfg=new Settings{Minutes=(int)interval.SelectedItem,Mode=chosen,Endpoint=addr.Text.Trim(),Model=model.Text.Trim(),Sync=auto.IsChecked==true,CheckUpdates=pref.CheckUpdates,UpdateProxy=pref.UpdateProxy};
                 cfg.Save();
                 if(stream!=null||stillJob!=null)EndLive();
                 if(visionChoice!=null){
@@ -205,6 +210,7 @@ partial class Desk : Window {
                 pref=cfg;timer.Stop();timer.Interval=TimeSpan.FromMinutes(pref.Minutes);if(pref.Sync&&!preview)timer.Start();UpdateLabel("设置已保存");Go(3);
             }catch(Exception ex){MessageBox.Show(ex.Message);}
         },true));
+        b.Add(UpdatePanel());
         b.Add(Txt("数据与隐私",18,White,true,12));b.Add(Txt(db.Summary(),14,Mint,true,8));
         b.Add(Txt("OP.GG   ·   "+db.Scope+"\n腾讯国服   ·   "+db.Heroes.Count+" 条英雄资料，"+db.Gear.Count+" 条装备资料\n统计日期   "+db.SourceDay+"\n上次同步   "+db.Time,14,White,false,12));
         b.Add(Txt("榜单定时同步。实时教学须手动开启，仅采集游戏窗口，不写截图。内置视觉仅处理本机分区。DSH 只接收文字。保存设置时停止采集。",13,Grey,false,12));
@@ -220,15 +226,29 @@ partial class Desk : Window {
         host.Content=Split(Box(Scroll(form)),Box(Scroll(other)));
     }
     [STAThread]public static int Main(string[] args){
+        if(args.Length>0&&args[0]=="--install-update")
+            return UpdateJob.Worker(args,msg=>MessageBox.Show(msg,"弈册更新",MessageBoxButton.OK,MessageBoxImage.Warning));
         bool test=args.Contains("--preview");
+        bool restarting=args.Length==3&&(args[0]=="--update-installed"||args[0]=="--update-restored");
         try{
             var app=new Application();
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("style"))app.Resources=(ResourceDictionary)XamlReader.Load(stream);
             var win=new Desk(test);
             if(test)win.Preview();
-            else{if(args.Contains("--live"))win.Go(5);app.Run(win);}
+            else{
+                if(args.Contains("--live"))win.Go(5);
+                bool first=true;
+                win.ContentRendered+=(s,e)=>{
+                    if(!first)return;
+                    first=false;
+                    string result=UpdateJob.Acknowledge(args);
+                    if(result!=null)win.UpdateNotice(result,args[0]=="--update-restored");
+                    else if(win.pref.CheckUpdates)win.CheckForUpdate();
+                };
+                app.Run(win);
+            }
             return 0;
-        }catch(Exception ex){if(test)File.WriteAllText("work/error.txt",ex.ToString());else MessageBox.Show(ex.Message);return 1;}
+        }catch(Exception ex){if(test)File.WriteAllText("work/error.txt",ex.ToString());else if(!restarting)MessageBox.Show(ex.Message);return 1;}
     }
 }
 

@@ -55,6 +55,11 @@ class Tests {
     }
     static void Main(){try{Run();}catch(Exception ex){Console.WriteLine(ex.Message);Console.WriteLine(ex.StackTrace);Environment.ExitCode=1;}} static void Run(){
         TestBoardLinks();
+        var legacy=Db.Json().Deserialize<Settings>("{\"Mode\":1,\"Sync\":false,\"Minutes\":15}");
+        Assert(legacy.Mode==1&&!legacy.Sync&&legacy.CheckUpdates&&!legacy.UpdateProxy,"legacy settings keep sync and opt into startup checks");
+        legacy.CheckUpdates=false;legacy.UpdateProxy=true;
+        var restored=Db.Json().Deserialize<Settings>(Db.Json().Serialize(legacy));
+        Assert(!restored.CheckUpdates&&restored.UpdateProxy&&restored.Minutes==15,"update preferences survive a settings round trip");
         var d=Db.Read();d.Check();
         var candidate=Db.Read();candidate.Patch="0.1";Reject(()=>Db.Compare(d,candidate),"block rollback");
         candidate=Db.Read();candidate.Teams.First().Top4=100.01;Reject(()=>candidate.Check(),"reject invalid rates");

@@ -4,7 +4,7 @@ Set-Location $PSScriptRoot
 if(!(Test-Path -LiteralPath $OutDir)){New-Item -ItemType Directory -Path $OutDir | Out-Null}
 $OutDir=(Resolve-Path -LiteralPath $OutDir).Path
 $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-$common=@('/nologo','/optimize+','/codepage:65001','/r:System.Web.Extensions.dll','/resource:seed.json,seed','Data.cs','Formations.cs','Bridge.cs')
+$common=@('/nologo','/optimize+','/codepage:65001','/r:System.Web.Extensions.dll','/resource:seed.json,seed','Version.cs','Data.cs','Formations.cs','Bridge.cs')
 $refs=@('/r:System.Runtime.dll','/r:System.Runtime.WindowsRuntime.dll','/r:System.Runtime.InteropServices.WindowsRuntime.dll','/r:System.Drawing.dll','/r:System.IO.Compression.dll','/r:System.Xaml.dll',"/r:$fx\WPF\PresentationCore.dll","/r:$fx\WPF\PresentationFramework.dll","/r:$fx\WPF\WindowsBase.dll")
 $contracts=@("Windows.winmd","Windows.Foundation.UniversalApiContract.winmd","Windows.Foundation.FoundationContract.winmd")
 $refDir=Join-Path $PSScriptRoot 'work\winmd'
@@ -27,7 +27,7 @@ if($OutDir -ne $PSScriptRoot){
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     Copy-Item -LiteralPath 'detector\onnxruntime.dll','detector\LICENSE','detector\ThirdPartyNotices.txt','detector\YOLO-LICENSE.txt','detector\README.md' -Destination $target
 }
-& "$fx\csc.exe" /target:winexe /platform:x64 "/out:$OutDir\TFTCoach.exe" @refs /r:System.Windows.Forms.dll /resource:Style.xaml,style /resource:icons.zip,icons /resource:trait-minima.json,traits /resource:detector\bars.onnx,bars.onnx /resource:detector\features.bin,features @common /resource:augment-seed.json,augments Augments.cs AugmentUI.cs Tactics.cs TraitRules.cs Lineup.cs UI.cs IconBank.cs Views.cs Preview.cs GameWindow.cs Recording.cs RecordingUI.cs VideoReview.cs Hud.cs HudGlyphs.cs LiveCoach.cs LiveEngine.cs VisionHost.cs VisionScan.cs VisionMarks.cs YoloCpu.cs PieceFeatures.cs CpuBoard.cs RosterIcons.cs UnitHistory.cs Calibration.cs LiveUI.cs
+& "$fx\csc.exe" /target:winexe /platform:x64 "/out:$OutDir\TFTCoach.exe" @refs /r:System.Windows.Forms.dll /resource:Style.xaml,style /resource:icons.zip,icons /resource:trait-minima.json,traits /resource:detector\bars.onnx,bars.onnx /resource:detector\features.bin,features @common /resource:augment-seed.json,augments Augments.cs AugmentUI.cs Tactics.cs TraitRules.cs Lineup.cs UI.cs IconBank.cs Views.cs Preview.cs GameWindow.cs Recording.cs RecordingUI.cs VideoReview.cs Hud.cs HudGlyphs.cs LiveCoach.cs LiveEngine.cs VisionHost.cs VisionScan.cs VisionMarks.cs YoloCpu.cs PieceFeatures.cs CpuBoard.cs RosterIcons.cs UnitHistory.cs Calibration.cs LiveUI.cs UpdateFeed.cs UpdateInstaller.cs UpdateWorker.cs UpdateUI.cs
 if ($LASTEXITCODE) {throw "UI failed"}
 if(!(Get-Process -Name TFTBridge -ErrorAction SilentlyContinue|Where-Object Path -eq "$OutDir\TFTBridge.exe")){
     & "$fx\csc.exe" /define:CONSOLE "/out:$OutDir\TFTBridge.exe" @common

@@ -5,6 +5,7 @@
 /work/
 # 安装包输出（TFTCoach-*-Setup.exe，约 2 GB）
 /dist/
+/.tft-update-*/
 # 本机视觉模型与运行库（约 2.9 GB，按使用指南单独下载）
 /vision/
 # 训练环境配置（含本机路径与个人 UUID）

@@ -19,16 +19,18 @@
 ## 运行环境
 
 - Windows 10 / 11 x64
-- .NET Framework 4.x（系统自带）
+- .NET Framework 4.8
 - Windows 中文 OCR 语言功能（识别商店、海克斯与羁绊）
 - 可选：支持 CUDA 的 NVIDIA 显卡（启用内置 Qwen3-VL 2B 视觉模型时）
 
 ## 下载与安装
 
-发布文件见本仓库的 **Releases**：
+[下载 Windows x64 便携版](https://github.com/250733537-ship-it/TFTcoach/releases/latest/download/TFTCoach-Windows-x64.zip) · [查看发布说明](https://github.com/250733537-ship-it/TFTcoach/releases/latest)
 
-- **便携版** `弈册-便携版.zip`：解压后运行 `TFTCoach.exe`，保留同级 `detector` 目录。便携版不含 Qwen3-VL 视觉模型与 CUDA 运行库，未安装视觉组件时用 OCR 与 CPU 定位照常工作。
-- **安装版** `TFTCoach-3.7.0-Windows-x64-Setup.exe`：可选「推荐安装」（不含视觉模型）或「完整安装」（含 Qwen3-VL 2B 与 llama.cpp CUDA 12.4 运行库，约 2.2 GB）。
+- **初次使用**　把压缩包完整解压到可写目录，保留 `detector` 子文件夹，运行 `TFTCoach.exe`。YOLO 和 CPU 运行库已随包提供。
+- **从 3.7.0 升级**　退出弈册并断开占用 TFTBridge 的 MCP 连接。把新版文件解压到原程序目录，覆盖同名文件即可。请保留原目录及其中的设置、样本、录像与 `vision`。
+- **从 3.8.0 起**　打开「连接与更新 → 软件更新」，查看变更后选择「下载并重启」。启动检查可单独关闭。程序更新使用系统网络设置，也可单独勾选本机 7890 代理。榜单同步独立运行。
+- **校验与恢复**　程序按发布清单核对大小、SHA-256、压缩包内容和程序版本，只替换指定文件。替换失败或新版无法完成首次显示时，尝试恢复旧文件并重新打开。若文件仍被占用而无法恢复，请保留提示中的备份目录。更新依赖 GitHub 官方 HTTPS 连接和本仓库的发布权限，未另附数字签名。
 
 内置视觉模型（Qwen3-VL 2B + llama.cpp）体积约 2.9 GB，不随源码仓库分发；来源、版本与 SHA-256 见 [docs/vision-components.md](docs/vision-components.md)。
 
@@ -38,7 +40,7 @@
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-需要系统自带的 .NET Framework 4.x `csc.exe`；缺少 Windows SDK 元数据时脚本会从 NuGet 下载并校验 SHA-256。构建产物为 `TFTCoach.exe`、`TFTBridge.exe` 与 `mcp.json`。安装包由 `installer\Build.ps1` 生成（会校验 `vision` 组件清单，仅完整安装需要）。
+需要系统自带的 .NET Framework 4.x `csc.exe`。缺少 Windows SDK 元数据时脚本会从 NuGet 下载并校验 SHA-256。构建产物为 `TFTCoach.exe`、`TFTBridge.exe` 与 `mcp.json`。可依次运行 `package.ps1` 和 `test-release.ps1` 生成并验证公开便携包。本地完整安装包由 `installer\Build.ps1` 另行生成，需准备完整视觉组件和本地数据文件。
 
 仓库已包含构建所需的资源文件：`seed.json`、`icons.zip`、`trait-minima.json`、`augment-seed.json`、`Style.xaml`、`detector\bars.onnx`、`detector\features.bin`、`detector\onnxruntime.dll`。
 
@@ -56,12 +58,10 @@ MCP 服务器使用 stdio 传输：命令为 `TFTBridge.exe` 的绝对路径，�
 ## 发布新版本
 
 ```powershell
-.\release.ps1 3.8.0      # 更新版本号 → 构建 → 测试 → 提交 → 打 tag → 推送
-.\release.ps1 3.8.0 -NoPush    # 只在本地提交和打 tag，不推送
-.\release.ps1 3.8.0 -SkipTests # 跳过单元测试
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release.ps1 3.8.1
 ```
 
-脚本会同步更新 `UI.cs`、`README.md`、`使用指南.md`、`installer\TFTCoach.iss`、`installer\安装说明.txt` 中的版本号，并在推送 `v3.8.0` tag 后由 GitHub Actions 自动构建、打包便携版 zip 并创建 Release。完整安装包（含 Qwen3-VL 模型，约 2.2 GB）超过 GitHub 单附件 2 GB 上限，需要另行拆分或精简后手动上传。推送前本机需能访问 GitHub（仓库配置了 `http.proxy=127.0.0.1:7890`）。
+先在 main 提交开发改动和 `docs/releases/版本号.md` 中文说明，保持工作区干净。将命令中的版本换成更高的版本号。脚本同步版本、构建、测试并提交，然后推送 main 和版本标签。加 `-NoPush` 仍会在本地提交并打标签。GitHub Actions 只在推送 v 开头的版本标签时自动发布测试通过的 `TFTCoach-Windows-x64.zip` 和 `TFTCoach-update.json`。两个文件需成对发布，不能只替换 ZIP。
 
 ## 数据来源与许可
 

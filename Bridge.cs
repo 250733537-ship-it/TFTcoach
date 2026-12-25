@@ -10,7 +10,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 public class Settings {
     public int Mode=0, Minutes=30;
     public string Endpoint="http://127.0.0.1:11434/v1",Model="";
-    public bool Sync=true;
+    public bool Sync=true, CheckUpdates=true, UpdateProxy=false;
     public static string FileName=Path.Combine(Db.Root,"settings.json");
     public static Settings Load(){
         try{return Db.Json().Deserialize<Settings>(File.ReadAllText(FileName))??new Settings();}catch{return new Settings();}
@@ -102,7 +102,7 @@ public static class Bridge{
             switch(Get(m,"method")){
                 case "initialize":
                     string version=Get(p,"protocolVersion");
-                    result=new{protocolVersion=new[]{"2024-11-05","2025-03-26","2025-06-18","2025-11-25"}.Contains(version)?version:"2025-06-18",capabilities=new {tools=new {listChanged=false}},serverInfo=new {name="TFTCoach",version="2.0.0"}};break;
+                    result=new{protocolVersion=new[]{"2024-11-05","2025-03-26","2025-06-18","2025-11-25"}.Contains(version)?version:"2025-06-18",capabilities=new {tools=new {listChanged=false}},serverInfo=new {name="TFTCoach",version=AppVersion.Number}};break;
                 case "ping":result=new Map();break;
                 case "tools/list":result=new{tools=new[]{Tool("tft_version","本地数据版本、统计日期与范围"),Tool("tft_teams","赛前查阵容、装备、统计与站位，最多十条。Layout 的 Row 从 0 到 3 由前到后，Col 从 0 到 6 从左到右，Estimated 表示本地推算"),Tool("tft_heroes","查国服英雄、羁绊和技能"),Tool("tft_items","按装备名或合成散件查装备")}};break;
                 case "tools/call":
