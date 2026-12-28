@@ -36,14 +36,14 @@ class LineupTests {
             var side=new Readout{TraitPanel=rules.Manual("4古典乐 2安可 2法师 3爵士乐",out invalid)};
             Check(LiveAdvice.Calculate(db,null,side).Goal==b,"trait panel alone selects "+b.Name);
             foreach(var t in db.Teams){
-                var current=board.Copy();current.Shop=t.Units.Take(5).ToArray();current.Bench=t.Units;current.Items=t.Items.Values.SelectMany(y=>y).ToArray();
+                var current=board.Copy();current.Shop=t.Units.Take(5).ToArray();current.Bench=t.Units;
                 var plan=LiveAdvice.Calculate(db,null,current);
                 if(plan.Goal!=start.Goal||plan.Alternate!=start.Alternate||plan.Why!=start.Why)throw new Exception("unstable "+t.Name);
                 var question=LiveAdvice.Question(db,current,plan);
                 current.Shop=current.Shop.Skip(1).ToArray();var after=LiveAdvice.Calculate(db,null,current);
                 if(after.Goal!=a||LiveAdvice.Question(db,current,after)!=question)throw new Exception("shop affected DSH");
             }
-            Check(true,"same board across "+db.Teams.Count+" shops, purchases, inventory and bench changes");
+            Check(true,"same board across "+db.Teams.Count+" shop and bench changes");
             var hist=new LineupHistory();
             Func<Readout,int,LiveAdvice> observe=(r,time)=>LiveAdvice.Calculate(db,null,r,hist,true,time);
             Check(observe(board,1).Goal==a,"initial match");

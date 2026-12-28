@@ -49,7 +49,7 @@ internal static class UpdateTests {
         catch(OperationCanceledException){Check(true,"cancel before connecting");}
         var root=Path.GetFullPath("模拟 便携版");
         Directory.CreateDirectory(root);
-        var personal=new[]{"settings.json","recording.json","local-looks.bin","piece-looks.v1","hud-regions.json",
+        var personal=new[]{"settings.json","recording.json","local-looks.bin","local-looks-extra.bin","local-looks-video.bin","piece-looks.v1","auto-looks.v1","hud-regions.json",
             "stats-v2.json","extra-icons.zip","data.json","augments-v1.json","vision/model.gguf","录像/test.mp4","mcp.json"};
         foreach(var file in personal)Save(Path.Combine(root,file),"original "+file);
         string exe=Path.Combine(root,"TFTCoach.exe"),bridge=Path.Combine(root,"TFTBridge.exe"),runtime=Path.Combine(root,"detector/onnxruntime.dll");

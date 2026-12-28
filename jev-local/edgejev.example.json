@@ -1,0 +1,19 @@
+{
+  "backend": "laya",
+  "runtime": "onnx",
+  "model_name": "laya-multilingual-int8",
+  "precision": "int8",
+  "onnx_file": "laya-multilingual.int8.onnx",
+  "cls_id": 2,
+  "sep_id": 1,
+  "pad_id": 0,
+  "mask_id": 4,
+  "mask_token": "<mask>",
+  "max_len": 1024,
+  "head_max_len": 256,
+  "temperature": [
+    1.0,
+    1.0,
+    1.0
+  ]
+}

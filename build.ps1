@@ -1,5 +1,6 @@
-param([string]$OutDir=$PSScriptRoot)
+param([string]$OutDir=$PSScriptRoot,[switch]$TestLearning,[switch]$VideoTrainer)
 $ErrorActionPreference='Stop'
+if($TestLearning -and $VideoTrainer){throw 'Select one build target.'}
 Set-Location $PSScriptRoot
 if(!(Test-Path -LiteralPath $OutDir)){New-Item -ItemType Directory -Path $OutDir | Out-Null}
 $OutDir=(Resolve-Path -LiteralPath $OutDir).Path
@@ -27,8 +28,17 @@ if($OutDir -ne $PSScriptRoot){
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     Copy-Item -LiteralPath 'detector\onnxruntime.dll','detector\LICENSE','detector\ThirdPartyNotices.txt','detector\YOLO-LICENSE.txt','detector\README.md' -Destination $target
 }
-& "$fx\csc.exe" /target:winexe /platform:x64 "/out:$OutDir\TFTCoach.exe" @refs /r:System.Windows.Forms.dll /resource:Style.xaml,style /resource:icons.zip,icons /resource:trait-minima.json,traits /resource:detector\bars.onnx,bars.onnx /resource:detector\features.bin,features @common /resource:augment-seed.json,augments Augments.cs AugmentUI.cs Tactics.cs TraitRules.cs Lineup.cs UI.cs IconBank.cs Views.cs Preview.cs GameWindow.cs Recording.cs RecordingUI.cs VideoReview.cs Hud.cs HudGlyphs.cs LiveCoach.cs LiveEngine.cs VisionHost.cs VisionScan.cs VisionMarks.cs YoloCpu.cs PieceFeatures.cs CpuBoard.cs RosterIcons.cs UnitHistory.cs Calibration.cs LiveUI.cs UpdateFeed.cs UpdateInstaller.cs UpdateWorker.cs UpdateUI.cs
+$ui=@('/target:winexe',"/out:$OutDir\TFTCoach.exe")
+if($TestLearning){$ui=@('/target:exe','/main:AutoLearnTests',"/out:$OutDir\AutoLearnTests.exe",'training\AutoLearnTests.cs','training\BoardMemoryTests.cs','training\DecisionTests.cs','training\LiveGuideTests.cs','training\SettingsTests.cs')}
+if($VideoTrainer){$ui=@('/target:exe','/main:TrainVideoLooks',"/out:$OutDir\TrainVideoLooks.exe",'training\TrainVideoLooks.cs')}
+& "$fx\csc.exe" /platform:x64 @ui @refs /r:System.Windows.Forms.dll /resource:Style.xaml,style /resource:icons.zip,icons /resource:trait-minima.json,traits /resource:detector\bars.onnx,bars.onnx /resource:detector\features.bin,features @common /resource:augment-seed.json,augments Augments.cs AugmentUI.cs AugmentMemory.cs Tactics.cs TurnPlan.cs EquipmentPlanner.cs AugmentGuide.cs TraitRules.cs Lineup.cs LineupFit.cs UI.cs Navigation.cs SettingsUI.cs IconBank.cs Views.cs Preview.cs GameWindow.cs Recording.cs RecordingUI.cs VideoReview.cs Hud.cs HudGlyphs.cs LiveCoach.cs LiveEngine.cs VisionHost.cs VisionScan.cs VisionMarks.cs YoloCpu.cs PieceFeatures.cs IdentityModel.cs BoardMemory.cs CpuBoard.cs RosterIcons.cs UnitHistory.cs AutoLooks.cs AutoLearning.cs Calibration.cs CoachPace.cs CoachUI.cs LiveUI.cs UpdateFeed.cs UpdateInstaller.cs UpdateWorker.cs UpdateUI.cs Jev.cs JevReview.cs JevLive.cs JevUI.cs RiotLocal.cs /resource:riotgames.pem,riotgames.pem
 if ($LASTEXITCODE) {throw "UI failed"}
+if($VideoTrainer){return}
+if($TestLearning){
+    & "$OutDir\AutoLearnTests.exe"
+    if($LASTEXITCODE){throw 'Auto-learning tests failed.'}
+    return
+}
 if(!(Get-Process -Name TFTBridge -ErrorAction SilentlyContinue|Where-Object Path -eq "$OutDir\TFTBridge.exe")){
     & "$fx\csc.exe" /define:CONSOLE "/out:$OutDir\TFTBridge.exe" @common
     if ($LASTEXITCODE) {throw "Bridge failed"}

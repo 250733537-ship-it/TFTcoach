@@ -19,7 +19,7 @@ partial class Desk {
     double downloadPercent;
 
     FrameworkElement UpdatePanel(){
-        var card=new StackPanel{Margin=new Thickness(0,0,0,20)};
+        var card=new StackPanel();
         var header=new DockPanel();
         var link=Btn("发布页",()=>Open(UpdateFeed.Releases+"/latest"));
         link.Margin=new Thickness(0);link.Padding=new Thickness(12,5,12,5);
@@ -48,7 +48,7 @@ partial class Desk {
         var options=new WrapPanel();options.Children.Add(checkOnStart);options.Children.Add(useLocalProxy);
         card.Children.Add(options);
         card.Children.Add(Txt("仅在确认后安装。保留本地模型、录像路径与棋子标注。",12,Grey));
-        card.Children.Add(new Border{Height=1,Background=ColorOf("#30435E"),Margin=new Thickness(0,15,0,0)});
+        options.Margin=new Thickness(0,0,0,9);
         PaintUpdates();
         return card;
     }
@@ -66,7 +66,7 @@ partial class Desk {
         }
     }
     void PaintUpdates(){
-        nav[4].Content=available==null?"连接与更新":"连接与更新  ●";
+        UpdateBadge();
         if(updateStatus==null)return;
         bool idle=updateCancel==null;
         updateStatus.Text=updateMessage;

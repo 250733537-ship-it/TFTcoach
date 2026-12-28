@@ -14,6 +14,7 @@ using System.Threading;
 public sealed class VisionMarks {
     public List<Point> Board=new List<Point>(),Bench=new List<Point>();
     public string[] Items=new string[0],Worn=new string[0];
+    internal readonly List<string[]> GearByUnit=new List<string[]>();
     public bool[] Content=new bool[3];
     public bool ItemColumn;
     public int Width,Height;
@@ -123,12 +124,15 @@ public sealed class VisionMarks {
 sealed class PurchaseTrack {
     public string NewName="";
     public int NewIndex=-1;
+    // A persistent sample needs a second independent observation of the offer
+    // before it disappeared, plus a verified blank artwork cell afterwards.
+    public int VerifiedSlot=-1;
     // Fielding within one sampling interval needs a second board observation.
     public string FieldName="",FieldTrait="";
     public int FieldIndex=-1;
-    Readout prior;
+    Readout prior,earlier;
     VisionMarks previous;
-    long previousTime;
+    long previousTime,earlierTime;
     sealed class Seen {public string Name;public int[] Face;public long Time;}
     readonly List<Seen> known=new List<Seen>();
     public bool Stable;
@@ -136,6 +140,15 @@ sealed class PurchaseTrack {
         if(x==null||y==null||x.Length==0||x.Length!=y.Length)return 255;
         int total=0;for(int i=0;i<x.Length;i++)total+=Math.Abs(x[i]-y[i]);
         return total/x.Length;
+    }
+    static bool SameArt(byte[] a,byte[] b){
+        if(a.Length!=48||b.Length!=48||a.Max()-a.Min()<45||b.Max()-b.Min()<45)return false;
+        // Hover tint changes the brightness of the entire card, and the mouse
+        // pointer can cover a few cells. Require the remaining pattern to agree.
+        var delta=a.Zip(b,(x,y)=>(int)x-y).ToArray();
+        Array.Sort(delta);
+        int tint=delta[delta.Length/2];
+        return Math.Abs(tint)<=48&&delta.Count(x=>Math.Abs(x-tint)<=18)>=38;
     }
     static string Bought(Readout before,Readout after,long interval){
         bool same=after.Stage!=""&&before.Stage==after.Stage;
@@ -156,13 +169,34 @@ sealed class PurchaseTrack {
             }
             if(before.EmptyOffers[i]||before.Slots[i]!=null&&after.Slots[i]!=null&&before.Slots[i]!=after.Slots[i])return "";
             int diff=0;for(int j=0;j<l.Length;j++)diff+=Math.Abs(l[j]-r[j]);
-            if(diff>l.Length*18)return "";
-            if(l.Max()-l.Min()>=45&&diff<l.Length*12)stable++;
+            bool unchanged=before.Slots[i]!=null&&before.Slots[i]==after.Slots[i]&&SameArt(l,r);
+            if(diff>l.Length*18&&!unchanged)return "";
+            if(unchanged||l.Max()-l.Min()>=45&&diff<l.Length*12)stable++;
         }
         return lost>=0&&stable>=(same?1:2)?before.Slots[lost]:"";
     }
+    int Verified(Readout raw,string name,long time){
+        if(earlier==null||earlier.ShopArt==null||prior.ShopArt==null||raw.ShopArt==null||
+           time-previousTime>5000||previousTime-earlierTime>5000||time<=previousTime||
+           prior.Stage==""||earlier.Stage!=prior.Stage||raw.Stage!=prior.Stage||
+           prior.Partial||earlier.Partial||raw.Partial||raw.Draft||prior.Draft||earlier.Draft)return -1;
+        int unchanged=0,lost=-1;
+        for(int i=0;i<5;i++){
+            if(!prior.EmptyOffers[i]&&raw.EmptyOffers[i]){
+                if(lost>=0||prior.Slots[i]!=name||earlier.Slots[i]!=name||earlier.EmptyOffers[i])return -1;
+                var a=earlier.ShopArt[i];var b=prior.ShopArt[i];
+                if(!SameArt(a,b)||raw.Slots[i]!=null||!HudReader.BlankArt(raw.ShopArt[i]))return -1;
+                lost=i;
+            }else if(prior.Slots[i]!=null&&prior.Slots[i]==raw.Slots[i])unchanged++;
+        }
+        return unchanged>0?lost:-1;
+    }
     public void Observe(Snapshot db,Readout raw,VisionMarks current,long time){
-        NewName=FieldName=FieldTrait="";NewIndex=FieldIndex=-1;
+        NewName=FieldName=FieldTrait="";NewIndex=FieldIndex=VerifiedSlot=-1;Stable=false;
+        // Dragging a piece temporarily replaces all five cards with the sell
+        // panel. It is neither a purchase nor a new shop. Bridge one short gap.
+        if(prior!=null&&raw.ShopArt!=null&&raw.Slots.All(x=>x==null)&&
+           prior.Stage!=""&&raw.Stage==prior.Stage&&time-previousTime<=3000)return;
         Func<Point,Point,bool> same=(a,b)=>Math.Abs(a.X-b.X)<current.Width*.022&&Math.Abs(a.Y-b.Y)<current.Height*.037;
         bool recent=prior!=null&&time-previousTime<=13000&&current.Width==previous.Width&&current.Height==previous.Height;
         bool retained=recent&&previous.Board.All(p=>current.Board.Any(q=>same(p,q)));
@@ -178,6 +212,7 @@ sealed class PurchaseTrack {
            raw.Gold.HasValue&&prior.Gold.HasValue&&raw.Slots.Length==5&&prior.Slots.Length==5){
             var name=Bought(prior,raw,time-previousTime);
             if(name!=""&&db.Heroes.Any(h=>h.Name==name&&h.Cost>0&&h.Cost==prior.Gold-raw.Gold)){
+                VerifiedSlot=Verified(raw,name,time);
                 int index=current.Bench.FindIndex(p=>!previous.Bench.Any(q=>same(p,q)));
                 if(reserve&&index>=0){
                     known.Add(new Seen{Name=name,Face=current.Faces[current.Board.Count+index],Time=time});
@@ -196,7 +231,7 @@ sealed class PurchaseTrack {
                 }
             }
         }
-        previous=current;prior=raw;previousTime=time;
+        earlier=prior;earlierTime=previousTime;previous=current;prior=raw;previousTime=time;
     }
     public bool Apply(Readout value){
         if(previous==null||known.Count==0)return false;
@@ -282,11 +317,13 @@ static class GearIcons {
         var result=new List<string>();double side=marks.Height/45.0;
         foreach(var p in marks.Board.Concat(marks.Bench)){
             token.ThrowIfCancellationRequested();
+            int first=result.Count;
             for(int slot=0;slot<3;slot++){
-                string match=Match(pixels,marks.Width,marks.Height,p.X+(slot-1.06)*side,p.Y+.935*side,side,true);
+                string match=Match(pixels,marks.Width,marks.Height,p.X+(slot*1.065-1.235)*side,p.Y+.89*side,side,true);
                 if(match==null)break;
                 result.Add(match);
             }
+            marks.GearByUnit.Add(result.GetRange(first,result.Count-first).ToArray());
         }
         return result.ToArray();
     }
@@ -294,7 +331,8 @@ static class GearIcons {
             int[] scores=Enumerable.Repeat(90*Size,library.Length).ToArray();
             foreach(double scale in new[]{.81,.89,.97,1.05}){
                 for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
-                    int[] input=Sample(pixels,w,h,x+i*side*.042,y+j*side*.042,side*scale);
+                    double delta=side*(worn?.067:.042);
+                    int[] input=Sample(pixels,w,h,x+i*delta,y+j*delta,side*scale);
                     for(int t=0;t<library.Length;t++){
                         var pattern=library[t].Rgb;int sum=0,best=scores[t];
                         for(int k=0;k<Size&&sum<best;k++)sum+=Math.Abs(input[k]-pattern[k]);

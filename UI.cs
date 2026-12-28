@@ -40,10 +40,10 @@ partial class Desk : Window {
     static void Open(string url){try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(ex.Message);}}
     Snapshot db=Db.Read();
     Settings pref=Settings.Load();
-    TextBlock version=Txt("",13,Grey),status=Txt("",12,Grey),scope=Txt("",12,Grey);
+    TextBlock status=Txt("",12,Grey),scope=Txt("",12,Grey);
     ContentControl host=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
-    Button sync,analyze;
-    Button[] nav,sortBtns;
+    Button sync,analyze,reviewFromAnalysis;
+    Button[] sortBtns;
     int page=0,order=0;
     Team selected;
     TextBox query=new TextBox{Width=205,MaxLength=80},note=new TextBox{Height=85,TextWrapping=TextWrapping.Wrap,AcceptsReturn=true,MaxLength=1600,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
@@ -58,21 +58,12 @@ partial class Desk : Window {
     public Desk(bool test){
         if(!new[]{5,15,30,60}.Contains(pref.Minutes))pref.Minutes=30;timer.Interval=TimeSpan.FromMinutes(pref.Minutes);
         if(!File.Exists(Settings.FileName)&&(YoloCpu.Installed||VisionHost.Installed)&&Coach.DshPath()!="")pref.Mode=1;
-        if(pref.Mode<0||pref.Mode>2)pref.Mode=0;preview=test;Title="弈册   ·   云顶之弈助手   /   "+AppVersion.Number;Background=ColorOf(Ink);Foreground=ColorOf(White);
+        if(pref.Mode<0||pref.Mode>2)pref.Mode=0;preview=test;Title="弈册   ·   云顶之弈助手   /   "+AppVersion.Number+(JevClient.Present?"   ·   Jev 快速版":"");Background=ColorOf(Ink);Foreground=ColorOf(White);
         FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
         MinWidth=970;MinHeight=580;Width=Math.Min(1260,SystemParameters.WorkArea.Width);Height=Math.Min(860,SystemParameters.WorkArea.Height);WindowStartupLocation=WindowStartupLocation.CenterScreen;
         var root=new DockPanel{Margin=new Thickness(21,14,21,12)};Content=root;
-        sync=Btn("同步榜单",()=>Refresh(),true);
-        var head=new DockPanel();
-        DockAt(head,sync,Dock.Right);
-        liveTop=Btn("停止采集",()=>EndLive());liveTop.Background=ColorOf("#924637");liveTop.Visibility=Visibility.Collapsed;DockAt(head,liveTop,Dock.Right);
-        recordTop=Btn("停止录像",StopRecording);recordTop.Background=ColorOf("#A23850");recordTop.Visibility=Visibility.Collapsed;DockAt(head,recordTop,Dock.Right);
-        var title=Txt("◆   弈册",23,Mint,true);title.Margin=new Thickness(0,0,22,0);
-        version.VerticalAlignment=VerticalAlignment.Center;
-        head.Children.Add(Row(title,version));DockAt(root,head,Dock.Top,11);
-        nav=new[]{Btn("阵容榜单",()=>Go(0)),Btn("英雄图鉴",()=>Go(1)),Btn("装备合成",()=>Go(2)),Btn("分析与复盘",()=>Go(3)),Btn("连接与更新",()=>Go(4)),Btn("实时教学",()=>Go(5))};
-        var menu=new DockPanel();scope.VerticalAlignment=VerticalAlignment.Center;DockAt(menu,scope,Dock.Right);menu.Children.Add(Row(nav));DockAt(root,menu,Dock.Top,14);
-        status.Margin=new Thickness(0,8,0,0);DockAt(root,status,Dock.Bottom);root.Children.Add(host);
+        BuildNavigation(root);
+        root.Children.Add(host);
         var left=new DockPanel();var filters=new DockPanel();var sorts=Row();DockAt(filters,sorts,Dock.Right);query.Width=Double.NaN;
         query.Margin=new Thickness(0,0,10,0);query.ToolTip="按英雄、装备、羁绊搜索，可组合多个关键词";
         sortBtns=new[]{"前四率","登顶率","均名","场次"}.Select((s,i)=>Btn(s,()=>{order=i;Fill();})).ToArray();
@@ -95,12 +86,17 @@ partial class Desk : Window {
             if(!closing){closing=true;if(liveRoot!=null)EndLive();}
             if(recordJob!=null){e.Cancel=true;StopRecording();}
         };
-        Closed+=(s,e)=>{timer.Stop();if(pin!=null)pin.Close();};
+        Closed+=(s,e)=>{timer.Stop();jev.Dispose();if(pin!=null)pin.Close();};
     }
     void UpdateLabel(string message=""){
-        version.Text=db.Summary();
+
         scope.Text=db.Scope;
-        status.Text=(message==""?"":message+"    ·    ")+"统计日期 "+db.SourceDay+"    /    本地同步 "+db.Time+"    /    "+(pref.Sync?"每 "+pref.Minutes+" 分钟同步榜单":"自动同步已关闭")+"    /    "+(stream!=null?"教学采集已开启":"教学采集已关闭")+(recordJob!=null?"    /    录像已开启":"");
+        string label="S"+db.Set+"   ·   "+db.Patch+"    /    "+db.Teams.Count+" 套阵容    /    上次同步 "+db.Time+
+            "    /    "+(pref.Sync?"每 "+pref.Minutes+" 分钟同步":"手动同步");
+        status.Text=message!=""?message:label;
+        status.ToolTip=db.Summary()+"\n统计日期 "+db.SourceDay+"    "+db.Scope+"\n"+label+(message!=""?"\n"+message:"");
+        UpdateActivity();
+        UpdateSettingsData();
         status.Foreground=ColorOf((DateTime.Today-DateTime.Parse(db.SourceDay)).TotalDays>1||message.Contains("失败")?Gold:Grey);
     }
     async void Refresh(){
@@ -113,7 +109,9 @@ partial class Desk : Window {
             if(!hex)msg+=AugmentBook.For(data).Cards.Count>0?"，海克斯沿用同版本资料":"，海克斯待更新";
             if(data.Set!=db.Set||data.Patch!=db.Patch){boards.Clear();requests.Clear();}else foreach(var old in db.Teams)if(!data.Teams.Any(x=>x.Id==old.Id&&x.Units.SequenceEqual(old.Units)))boards.Remove(old.Id);
             db=data;selected=db.Teams.FirstOrDefault(t=>t.Id==selected.Id)??db.Find("","top4").First();
-            if(page==0)Go(0);else if(page==5)Recompute();else if(page!=4)msg+="，重新打开当前页可读取新数据";else msg+="，重新打开设置页可查看";
+            if(liveRoot!=null){SyncControls();Recompute();}
+            if(page==0||page==1||page==2)Go(page);
+            else if(page==3)msg+="，重新打开复盘页可读取新数据";
             UpdateLabel(msg);
             if(IconBank.Missing(data)>0){
                 try{
@@ -126,12 +124,16 @@ partial class Desk : Window {
         finally{busy=false;sync.IsEnabled=true;if(page==0&&rows.SelectedItem!=null&&pref.Sync&&!pending.Contains(selected.Id)&&(selected.Layout==null||selected.Layout.Day!=DateTime.Today.ToString("yyyy-MM-dd")))ShowTeam();}
     }
     void Go(int p){
-        page=p;for(int i=0;i<nav.Length;i++)Active(nav[i],i==p);
+        if(p==4&&page!=4)returnPage=page;
+        page=p;
+        if(p==1||p==2)catalogPage=p;
+        HighlightNavigation();
+        UpdateActivity();
         host.Content=null;
         if(p==0){host.Content=teams;Fill();}
         if(p==1||p==2)CatalogPage(p==1);
         if(p==3)Analysis();
-        if(p==4)Config();
+        if(p==4)SettingsPage();
         if(p==5)LivePage();
     }
     void Fill(){
@@ -149,7 +151,14 @@ partial class Desk : Window {
     void Analysis(){
         var current=selected;var data=db;
         var form=new StackPanel();var a=form.Children;
-        a.Add(Txt("赛前比较与赛后复盘",20,White,true,12));
+        var header=new DockPanel();
+        reviewFromAnalysis=IconButton("录像标注",VideoIcon,OpenRecording);
+        reviewFromAnalysis.Background=ColorOf("#263754");reviewFromAnalysis.Foreground=ColorOf(White);
+        reviewFromAnalysis.IsEnabled=recordJob==null&&stream==null&&!importing;
+        reviewFromAnalysis.ToolTip="打开本地 MP4，选择一帧进行识别与标注。";
+        DockAt(header,reviewFromAnalysis,Dock.Right);
+        header.Children.Add(Label("分析与复盘",20,White,true));
+        Spaced(form,header,0,12);
         a.Add(Txt(data.Patch+"   /   "+current.Name,16,Mint,true,6));
         a.Add(Txt("在阵容榜单选中另一套阵容即可切换。",13,Grey,false,20));
         a.Add(Txt("分析方式    "+modes[pref.Mode],15,Gold,true,5));
@@ -166,64 +175,14 @@ partial class Desk : Window {
                 string r=await Task.Run(()=>s.Mode==0?Coach.Local(data,current):s.Mode==1?Coach.Dsh(prompt):Coach.Model(s,token,prompt));
                 answer.Text=current.Name+"   /   "+data.Patch+"   ·   "+modes[s.Mode]+"\n\n"+r;
             }catch(Exception ex){answer.Text="调用失败   "+ex.GetBaseException().Message+"\n\n本地分析\n"+Coach.Local(data,current);}
-            finally{thinking=false;analyze.IsEnabled=true;analyze.Content="开始分析";}
+            finally{thinking=false;analyze.IsEnabled=true;analyze.Content="开始分析";SyncControls();}
         },true);
         analyze.IsEnabled=!thinking;
-        var buttons=Row(analyze,Btn("切换方式",()=>Go(4)));buttons.Margin=new Thickness(0,14,0,0);a.Add(buttons);
+        var buttons=Row(analyze,Btn("模型设置",()=>OpenSettings(SettingTab.Models)));buttons.Margin=new Thickness(0,14,0,0);a.Add(buttons);
+        a.Add(JevReviewPanel(data));
         Detach(answer);if(!thinking && (answer.Tag as Team)!=current){answer.Text=Coach.Local(data,current);answer.Tag=current;}
         var outBox=new DockPanel();DockAt(outBox,Txt("分析结果",16,Mint,true,10));outBox.Children.Add(answer);
         host.Content=Split(Box(Scroll(form)),outBox,.8);
-    }
-    void Config(){
-        var form=new StackPanel();var a=form.Children;var other=new StackPanel();var b=other.Children;
-        a.Add(Txt("分析方式",18,White,true,12));
-        int chosen=pref.Mode;Button[] choice=null;
-        var addr=new TextBox{Text=pref.Endpoint};var model=new TextBox{Text=pref.Model};
-        var msg=Txt("",13,Grey,false,12);Detach(password);
-        Action paint=()=>{
-            for(int i=0;i<3;i++)Active(choice[i],chosen==i);
-            msg.Text=chosen==0?"文字分析使用本地规则。视觉模式在「实时教学」中单独选择。":chosen==1?(Coach.DshPath()==""?"未找到 dsh.cmd":"已找到 DeepSeek Harness。使用只读模式，联网和费用取决于 DSH 配置。"):"填写兼容 OpenAI 的地址和模型名。远程接口只允许 HTTPS。";
-            addr.IsEnabled=model.IsEnabled=password.IsEnabled=chosen==2;
-        };
-        choice=modes.Select((s,i)=>Btn(s,()=>{chosen=i;paint();})).ToArray();
-        a.Add(Row(choice));msg.Margin=new Thickness(0,12,8,12);a.Add(msg);paint();
-        addr.TextChanged+=(s,e)=>password.Clear();
-        a.Add(Txt("服务地址    ·    Ollama 常用 11434，LM Studio 常用 1234",13,Grey,false,4));a.Add(addr);
-        a.Add(Txt("模型名称",13,Grey));a.Add(model);
-        a.Add(Txt("API Key    ·    可选，仅在本次运行中使用",13,Grey));a.Add(password);
-        var auto=new CheckBox{Content="自动直连同步，每",IsChecked=pref.Sync,Foreground=ColorOf(White),Margin=new Thickness(0,16,0,16)};
-        var interval=new ComboBox{ItemsSource=new[]{5,15,30,60},SelectedItem=pref.Minutes,Width=65,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(9,0,9,0)};
-        var mins=Txt("分钟");mins.VerticalAlignment=VerticalAlignment.Center;a.Add(Row(auto,interval,mins));
-        a.Add(Btn("保存设置",()=>{
-            try{
-                if(chosen!=2)password.Clear();
-                Uri check;
-                if(!Uri.TryCreate(addr.Text.Trim(),UriKind.Absolute,out check)||check.Query!=""||check.Fragment!=""||check.UserInfo!=""||!(check.Scheme=="https"||check.Scheme=="http"&&check.IsLoopback))throw new Exception("请使用本机 HTTP 或 HTTPS 地址，不要附带密钥或查询参数");
-                var cfg=new Settings{Minutes=(int)interval.SelectedItem,Mode=chosen,Endpoint=addr.Text.Trim(),Model=model.Text.Trim(),Sync=auto.IsChecked==true,CheckUpdates=pref.CheckUpdates,UpdateProxy=pref.UpdateProxy};
-                cfg.Save();
-                if(stream!=null||stillJob!=null)EndLive();
-                if(visionChoice!=null){
-                    CancelCoach();
-                    if(visionChoice.SelectedIndex==3&&chosen!=2)visionChoice.SelectedIndex=YoloCpu.Installed?4:VisionHost.Installed?1:0;
-                    if(chosen!=pref.Mode)autoText.IsChecked=chosen==1&&Coach.DshPath()!=""&&!preview;
-                }
-                pref=cfg;timer.Stop();timer.Interval=TimeSpan.FromMinutes(pref.Minutes);if(pref.Sync&&!preview)timer.Start();UpdateLabel("设置已保存");Go(3);
-            }catch(Exception ex){MessageBox.Show(ex.Message);}
-        },true));
-        b.Add(UpdatePanel());
-        b.Add(Txt("数据与隐私",18,White,true,12));b.Add(Txt(db.Summary(),14,Mint,true,8));
-        b.Add(Txt("OP.GG   ·   "+db.Scope+"\n腾讯国服   ·   "+db.Heroes.Count+" 条英雄资料，"+db.Gear.Count+" 条装备资料\n统计日期   "+db.SourceDay+"\n上次同步   "+db.Time,14,White,false,12));
-        b.Add(Txt("榜单定时同步。实时教学须手动开启，仅采集游戏窗口，不写截图。内置视觉仅处理本机分区。DSH 只接收文字。保存设置时停止采集。",13,Grey,false,12));
-        b.Add(Txt(VisionHost.Installed?"Qwen3-VL 2B 已安装  ·  按需加载，停止后释放显存":"未安装内置视觉组件  ·  OCR 仍可使用",13,Mint,true,12));
-        b.Add(Row(Btn("查看统计",()=>Open(Db.Site)),Btn("国服资料",()=>Open("https://lol.qq.com/tft/"))));
-        b.Add(Txt("\n让其他 AI 查询弈册",17,White,true,6));
-        b.Add(Txt("支持 MCP 标准输入输出。可读版本、阵容、英雄和装备。无需启动桌面窗口。",13,Grey,false,12));
-        b.Add(Btn("复制 MCP 配置",()=>{
-            try{Clipboard.SetText(Db.Json().Serialize(new{mcpServers=new{tftcoach=new{command=Path.Combine(Db.Root,"TFTBridge.exe"),args=new[]{"--mcp"}}}}));UpdateLabel("已复制 MCP 配置");}
-            catch(Exception ex){UpdateLabel(ex.Message);}
-        }));
-        b.Add(Txt("\n非官方个人工具，未获 Riot Games 背书。",12,Grey));
-        host.Content=Split(Box(Scroll(form)),Box(Scroll(other)));
     }
     [STAThread]public static int Main(string[] args){
         if(args.Length>0&&args[0]=="--install-update")

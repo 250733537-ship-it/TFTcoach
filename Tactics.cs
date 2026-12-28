@@ -10,14 +10,7 @@ public static class Tactics {
         int n;
         return int.TryParse(Regex.Match(team.Plan??"",@"\d+").Value,out n)?n:team.Units.Length;
     }
-    static string StopAt(int gold,int floor,int cost,string pick){
-        int reserve=Math.Min(gold,Math.Max(0,floor));
-        int rolls=Math.Max(0,(gold-reserve-cost)/2);
-        if(gold<cost)return "现钱不够买"+pick+"，先攒到 "+cost+" 金。";
-        if(rolls==0)return "这轮不付费刷新，预留 "+cost+" 金买"+pick+"。";
-        return "先留 "+cost+" 金买"+pick+"，最多刷 "+Math.Min(rolls,5)+" 次，找到就停，"+(floor>0?"守 "+reserve+" 金。":"没中再看血量。");
-    }
-    static string Transition(Snapshot d,Team team,Readout r,List<Entry> want,Entry carry,Entry tank,Entry pickup){
+    static string Transition(Snapshot d,Team team,Readout r,List<Entry> want,Entry carry,Entry tank,Entry pickup,Entry confirmedPair,int cap){
         var bench=want.FirstOrDefault(h=>r.Bench.Contains(h.Name)&&!r.Board.Contains(h.Name));
         var open=r.Level.HasValue&&r.BoardCount.HasValue&&r.BoardCount<r.Level;
         bool partial=r.BoardCount>r.Board.Distinct().Count()||r.BenchCount>r.Bench.Length;
@@ -27,22 +20,24 @@ public static class Tactics {
             else {
                 var rules=TraitRules.For(d);
                 var before=rules.Inferred(d,r.Board);
-                string replace=r.Board.Except(team.Units).FirstOrDefault(n=>{
+                string replace=r.Board.Except(team.Units).OrderBy(r.FieldRank).ThenBy(n=>n,StringComparer.Ordinal).FirstOrDefault(n=>{
+                    if(partial||r.FieldRank(n)>=3)return false;
                     var after=rules.Inferred(d,r.Board.Where(x=>x!=n).Concat(new[]{bench.Name}));
                     return before.All(x=>after.ContainsKey(x.Key)&&after[x.Key]>=x.Value);
                 });
                 action=replace!=null?"试换 "+replace+" → "+bench.Name+"，核对转职和星级，掉关键羁绊就撤回。":
                   "备战席的"+bench.Name+"先留，升人口时优先上，别拆现有羁绊。";
             }
-        }else if(open)action="场上只数到 "+r.BoardCount+" 个，先核对漏识别和空位，再考虑补"+pickup.Name+"。";
+        }else if(open)action="场上只数到 "+r.BoardCount+" 个，先核对漏识别和空位，优先补现有备战牌。";
+        else if(confirmedPair!=null)action="留住"+confirmedPair.Name+"的两张一星牌，先补第三张升二星。";
         else if(r.Board.Contains(carry.Name)&&r.Board.Contains(tank.Name)){
-            var pair=want.FirstOrDefault(h=>r.Board.Contains(h.Name)&&r.Bench.Contains(h.Name));
+            var pair=want.FirstOrDefault(h=>r.Board.Contains(h.Name)&&r.Bench.Contains(h.Name)&&r.FieldRank(h.Name)<3);
             if(pair!=null)action="场上和备战席都有"+pair.Name+"，先核对是否差一张升星。";
             else if(want.All(h=>r.Board.Contains(h.Name)))action="目标成员已齐，先查"+carry.Name+"和"+tank.Name+"的星级，再决定是否搜牌。";
         }
         if(action==""){
-            var holes=want.Where(h=>!r.Board.Contains(h.Name)&&!r.Bench.Contains(h.Name)).OrderBy(h=>h==pickup?0:1).Take(2).ToArray();
-            if(r.Level<=5&&pickup.Cost>3){
+            var holes=want.Where(h=>h.Cost<=cap&&!r.Board.Contains(h.Name)&&!r.Bench.Contains(h.Name)).OrderBy(h=>h==pickup?0:1).Take(2).ToArray();
+            if(pickup.Cost>cap&&holes.Length==0){
                 var mid=team.Layout==null?null:team.Layout.Middle;
                 var bridge=mid==null?null:mid.Pieces.Where(s=>!s.Extra&&!r.Board.Contains(s.Name))
                     .Select(s=>Formations.Hero(d,s.Name)).FirstOrDefault(h=>h!=null&&h.Cost<=3);
@@ -50,6 +45,7 @@ public static class Tactics {
                 action+="不用在低等级硬搜"+pickup.Name+"。";
             }else action=holes.Length==0?"先核对场上主力星级。":(partial?"核对未识别格后，缺谁留谁。":"优先留 ")+string.Join("、",holes.Select(h=>h.Name+"（"+h.Cost+"费）"))+"。";
         }
+        if(confirmedPair!=null&&(bench!=null||open))action+="保留"+confirmedPair.Name+"的两张一星牌，再找第三张。";
         var main=TraitRules.Target(team).OrderByDescending(p=>p.Value).FirstOrDefault();
         int now;
         if(main.Value>=4&&r.TraitPanel.TryGetValue(main.Key,out now)&&now<main.Value)
@@ -80,46 +76,15 @@ public static class Tactics {
         int cap=level==0||level>=8?5:level>=6?4:3;
         var missing=want.Where(h=>!r.Board.Contains(h.Name)&&!r.Bench.Contains(h.Name)).ToList();
         var pickup=missing.FirstOrDefault(h=>h.Cost<=cap)??missing.OrderBy(h=>h.Cost).FirstOrDefault()??carry;
-        if(reroll&&level>=target)pickup=carry;
-        a.Action=Transition(d,t,r,want,carry,tank,pickup);
+        if(reroll&&level>=target&&r.FieldRank(carry.Name)<3)pickup=carry;
+        var pair=TurnPlan.Pair(r,want,cap);
+        if(pair!=null)pickup=pair;
+        a.CanField=want.Any(h=>!r.Board.Contains(h.Name)&&r.Bench.Contains(h.Name));
+        a.Action=Transition(d,t,r,want,carry,tank,pickup,pair,cap);
         a.Position=Position(t,r,carry,tank);
-        string aim=pickup.Name;
-        string stop=r.Gold.HasValue?StopAt(r.Gold.Value,urgent?0:reroll?50:level>=target?20:30,pickup.Cost,aim):
-            "金币没读清，先看"+aim+"和"+tank.Name+"的升星机会，别盲刷。";
-        if(level==0)a.Plan="先核对等级。"+(reroll?"到 "+target+" 级再集中搜"+carry.Name+"。":"等级合适时再集中找"+aim+"，保留过渡前排。");
-        else if(urgent)a.Plan="血量告急，先找能立刻升星的"+(r.Board.Contains(tank.Name)?tank.Name:"前排")+"稳血。"+stop;
-        else if(level<target){
-            int cost=r.Xp.HasValue&&r.NextXp>r.Xp?4*((r.NextXp.Value-r.Xp.Value+3)/4):0;
-            string when=reroll?"到 "+target+" 级停手追"+carry.Name+"。":"目标 "+target+" 级，先补"+aim+"。";
-            if(cost>0&&r.Gold.HasValue){
-                int left=r.Gold.Value-cost;
-                int reserve=level<7?30:20;
-                string math="按常规 4 金买 4 经验，升 "+(level+1)+" 约 "+cost+" 金";
-                if(left<0)a.Plan=math+"，还差 "+(-left)+" 金。先留"+aim+"，不付费刷新。";
-                else if((left>=50||level>=7&&left>=reserve||r.BoardCount==level&&left>=reserve&&r.Bench.Except(r.Board).Intersect(t.Units).Any())){
-                    a.Plan=math+"，升后余 "+left+" 金。"+(level>=7&&pickup.Cost<=4&&missing.Count>0?
-                        StopAt(left,reserve,pickup.Cost,aim):"先补人口，暂不付费刷新。");
-                }else a.Plan=math+"，现在升只剩 "+left+" 金。能稳住就等自然经验，连败再提前升。";
-            }else a.Plan="先攒钱升 "+(level+1)+"，暂不付费刷。"+when;
-        }else if(reroll)a.Plan="已到搜牌等级，先查"+carry.Name+"离三星差几张。"+stop+"主力三星后再补人口。";
-        else a.Plan=(missing.Count==0?"先看核心是否已达目标星级，达标就存钱。仍缺升级时，":"已到目标等级。")+stop;
-        var holder=r.Board.Select(n=>Formations.Hero(d,n)).Where(h=>h!=null&&!Tank(h)&&
-            Role(h).Contains("魔法")==Role(carry).Contains("魔法")&&(h.Range>=3)==(carry.Range>=3)).OrderByDescending(h=>h.Cost).FirstOrDefault();
-        List<string> goals;
-        if(t.Items.TryGetValue(carry.Name,out goals)&&goals.Count>0){
-            var item=goals.FirstOrDefault(v=>!r.Worn.Contains(v)&&!v.Contains("纹章"))??goals[0];
-            var gear=d.Gear.FirstOrDefault(g=>g.Name==item);
-            var parts=gear==null?new string[0]:(gear.Info??"").Split(new[]{" + "},StringSplitOptions.RemoveEmptyEntries);
-            string suggest="";
-            if(!r.Board.Contains(carry.Name)&&holder!=null)
-                suggest="若"+carry.Name+"还没来，"+holder.Name+"可先带"+item+"，有拆卸器或能安全替换时再转。";
-            else if(r.Board.Contains(carry.Name))suggest=carry.Name+"优先核对"+item+"。";
-            if(parts.Length==2&&!r.Items.Contains(item)){
-                var need=parts.ToList();foreach(var x in r.Items)need.Remove(x);
-                if(need.Count==1)suggest+="选秀留"+need[0]+"合"+item+"。";
-                else if(need.Count==2&&r.Items.Length==0)suggest+=item+"配方为"+string.Join(" + ",parts)+"。";
-            }
-            if(suggest!="")a.Equip=suggest+(a.Equip.Contains("→")?" "+a.Equip:"");
-        }
+        TurnPlan.Build(t,r,a,carry,tank,pickup,pair,target,level,cap,missing.Count);
+        EquipmentPlanner.Build(d,t,r,a,carry,tank);
+        if(a.CanField&&r.BoardCount<r.Level)a.Priority=LiveAdvice.Step.Field;
+        else if(urgent&&a.GearReady)a.Priority=LiveAdvice.Step.Gear;
     }
 }

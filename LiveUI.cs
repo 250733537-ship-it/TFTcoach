@@ -16,16 +16,90 @@ using Microsoft.Win32;
 partial class Desk {
     DockPanel liveRoot;
     Button liveRun,liveClear,liveSnap,liveSample,liveAsk,calibrate,liveTop,forgetLooks;
-    static readonly int[] Intervals={2,3,5,10,20};
-    ComboBox liveType,liveRate,visionChoice;
+    static readonly int[] Intervals={1,2,3,5,10,20};
+    ComboBox liveType,liveRate,visionChoice,readingRate;
+    Button captureSummary;
     CheckBox trackChoice,autoText;
+    CheckBox learnToggle;
+    Button manageLearned;
+    TextBlock learningStatus;
+    FrameworkElement learningRow;
+    int autoSamples;
+    string learnedMessage="";
+    string learningVersion="";
+    void ManageLooks(){
+        if(stream!=null||importing)return;
+        var snapshot=db;
+        var root=new StackPanel{Margin=new Thickness(18)};
+        var win=new Window{Owner=this,Title="弈册 · 自动学习的外观",Content=root,Width=475,SizeToContent=SizeToContent.Height,
+            FontFamily=FontFamily,Background=ColorOf(Ink),Foreground=ColorOf(White),ResizeMode=ResizeMode.NoResize,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var info=Txt("",15,Mint,true,8);
+        root.Children.Add(info);
+        root.Children.Add(Txt("同赛季且英雄编号和头像一致时复用。备战时可右键没认出的棋子，保持详情约 3 秒。发现错名可单独忘记，不影响手动标名。",13,Grey,false,12));
+        var list=SelectList(new string[0],-1,176);
+        var forget=Small("忘记选中英雄",()=>{});
+        var all=Small("清空自动学习",()=>{});
+        var status=Txt("",13,Gold);
+        Action refresh=()=>{
+            var book=new AutoLooks(snapshot);
+            var names=book.Names;
+            info.Text="S"+snapshot.Set+" · 已学 "+names.Length+" 名英雄，共 "+book.Count+" 个外观";
+            list.ItemsSource=names;list.SelectedIndex=names.Length==0?-1:0;
+            list.IsEnabled=forget.IsEnabled=all.IsEnabled=names.Length>0;
+            autoSamples=book.Count;learnedMessage="";
+        };
+        Action<string> remove=name=>{
+            if(db!=snapshot||stream!=null){win.Close();return;}
+            var prompt=name==null?"清空全部自动学习的外观？":"忘记自动学到的「"+name+"」外观？";
+            if(MessageBox.Show(win,prompt,"弈册",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            try{AutoLooks.Forget(snapshot,name);refresh();status.Text="已清除，手动标名和内置样本保留。";}
+            catch(Exception ex){status.Text=ex.GetBaseException().Message;}
+        };
+        forget.Click+=(s,e)=>{if(list.SelectedItem!=null)remove((string)list.SelectedItem);};
+        all.Click+=(s,e)=>remove(null);
+        root.Children.Add(Row(list,forget,all));root.Children.Add(status);
+        refresh();win.ShowDialog();SyncControls();
+    }
+    CheckBox fastToggle;
+    TextBlock fastNote,riotNote;
+    JevLive fastReview;
+    long nextProbe;
+    bool probing;
+    void ApplyJevProfile(){
+        bool ready=jevSettings.External||JevClient.Present;
+        fastToggle.IsEnabled=ready;fastToggle.IsChecked=ready;
+        RefreshJev();
+    }
+    void RefreshJev(){
+        fastReview.Reset();resultKey=resultText=brief="";PublishJev();
+        fastNote.Visibility=fastToggle.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+        if(fastToggle.IsChecked==true){
+            if(stream==null)fastNote.Text="Jev · 采集后比较本轮操作和三项海克斯";
+            else{
+                fastReview.Start(jevSettings,db);
+                if(latest!=null&&used!=null)fastReview.Observe(jevSettings,db,DraftContext(used),advice);
+            }
+        }
+        if(overlay!=null)DrawOverlay();
+    }
+    async void ProbeGame(int id,string title){
+        if(probing||liveClock.ElapsedMilliseconds<nextProbe)return;
+        probing=true;nextProbe=liveClock.ElapsedMilliseconds+25000;
+        try{
+            var result=await Task.Run(()=>RiotLocal.Check(title));
+            if(id==runNumber&&!closing)riotNote.Text="Riot · "+result+"  画面识别独立运行。";
+        }catch(Exception){
+            if(id==runNumber&&!closing)riotNote.Text="Riot · 检测失败，画面识别独立运行。";
+        }finally{probing=false;}
+    }
     VisionSession activeVision;
     bool BuiltIn { get{return visionChoice.SelectedIndex==1||visionChoice.SelectedIndex==2;} }
     bool Detector { get{return visionChoice.SelectedIndex==4;} }
     LiveTurn inference=new LiveTurn();
     readonly System.Diagnostics.Stopwatch liveClock=System.Diagnostics.Stopwatch.StartNew();
     CancellationTokenSource coachJob;
-    void CancelCoach(){askVersion++;if(coachJob!=null){coachJob.Cancel();inference.Cancel();}aiText.Text="";}
+    void CancelCoach(){askVersion++;if(coachJob!=null){coachJob.Cancel();inference.Cancel();}aiText.Text="";MarkAI();}
     bool PrepareVision(bool sample,out Settings external,out VisionSession session){
         external=null;session=null;
         if(Detector){
@@ -47,7 +121,9 @@ partial class Desk {
     TextBlock liveState,liveDetail,frameHint,editHint,aiText,aiNote;
     Image frameView;
     TextBox[] edits;
-    StackPanel feedback,overlayBody;
+    readonly AugmentMemory matchPicks=new AugmentMemory();
+    readonly CoachPace pace=new CoachPace();
+    CoachView mainGuide,miniGuide;
     Window overlay;
     HudMap regions=HudMap.Load();
     ScanFrame latest;
@@ -71,75 +147,107 @@ partial class Desk {
     void BuildLive(){
         liveRoot=new DockPanel();
         var toolbar=new DockPanel();
-        liveType=SelectList(new[]{"自动匹配游戏窗口","云顶独立客户端","英雄联盟对局"},0,160);
-        liveRate=SelectList(Intervals.Select(s=>"每 "+s+" 秒").ToArray(),YoloCpu.Installed?1:2,103);
+        CreateCapturePreferences();
         liveRun=Btn("开始采集",()=>{if(stream==null)BeginLive();else EndLive();},true);
-        liveRun.ToolTip="开始或停止实时教学。录像由下方的录像按钮单独控制。";
+        liveRun.ToolTip="开始或停止实时教学。录像可单独开启。";
         liveSnap=Btn("导入图片",()=>Still(false,false));
-        liveSample=Btn("模拟测试",()=>Still(true,false));
+        liveSample=Btn("模拟测试",()=>{Go(5);Still(true,false);});
         liveSample.ToolTip="YOLO 模拟图含 4 个场上和 2 个备战席标记，无英雄外观。选择 Qwen3-VL 时会启动本机模型，测试结束后立即卸载。";
         liveClear=Btn("清除",()=>EndLive());
         var compare=Small("海克斯",()=>CompareAugments(advice==null?null:advice.Goal,DraftContext(used)));
         compare.ToolTip="按本轮阵容手动比较三个选项";
-        var tools=Row(liveType,liveRate,liveRun,liveSnap,liveSample,liveClear,compare);
-        DockAt(toolbar,tools,Dock.Left);
-        var floating=Btn("教学小窗",()=>ShowOverlay());floating.HorizontalAlignment=HorizontalAlignment.Right;DockAt(toolbar,floating,Dock.Right);
-        DockAt(liveRoot,toolbar,Dock.Top,11);
-        visionChoice=SelectList(new[]{"仅 Windows OCR","Qwen3-VL 2B  ·  15 秒","Qwen3-VL 2B  ·  30 秒","自定义本机视觉接口","YOLOv8  ·  CPU 低占用"},YoloCpu.Installed?4:VisionHost.Installed?1:0,185);
-        visionChoice.ToolTip="YOLO 与外观匹配每次采样运行，CPU 单线程，不加载 Qwen。Qwen 是独立可选模式。";
-        trackChoice=Toggle("跟踪榜单选中阵容",false);
-        trackChoice.Click+=(s,e)=>{lineup.Clear();Recompute();};
-        visionChoice.SelectionChanged+=(s,e)=>SyncControls();
-        var detailRow=new DockPanel();DockAt(detailRow,Row(visionChoice,trackChoice),Dock.Left);
-        liveDetail=Txt("",12,Muted);liveDetail.VerticalAlignment=VerticalAlignment.Center;
-        DockAt(liveRoot,detailRow,Dock.Top,12);
-        DockAt(liveRoot,RecordingBar(),Dock.Top,10);
-        var left=new StackPanel();
+        DockAt(toolbar,RecordingBar(),Dock.Right);
+        toolbar.Children.Add(Row(liveRun,Btn("教学小窗",ShowOverlay),liveSnap,liveClear));
+        DockAt(liveRoot,toolbar,Dock.Top,10);
+        trackChoice=Toggle("锁定榜单阵容",false);
+        trackChoice.ToolTip="开启后固定跟踪榜单里选中的阵容，关闭后按本局情况自动推荐。";
+        trackChoice.Click+=(s,e)=>{lineup.Clear();pace.Clear();Recompute();};
+        var detailRow=new DockPanel();
+        captureSummary=IconButton("",SlidersIcon,()=>OpenSettings(SettingTab.Teaching));
+        captureSummary.Height=31;captureSummary.Padding=new Thickness(8,0,8,0);
+        captureSummary.Background=ColorOf(PanelBg);captureSummary.Foreground=ColorOf(Grey);
+        DockAt(detailRow,captureSummary,Dock.Left);
+        liveDetail=Txt("",13,Grey);
+        DockAt(liveRoot,detailRow,Dock.Top,11);
+        DockAt(liveRoot,recordNote,Dock.Top,9);
+        var left=new StackPanel();var settings=new StackPanel();
         var h=new DockPanel();
         calibrate=Small("校准识别区",()=>Calibrate());DockAt(h,calibrate,Dock.Right);
-        liveState=Txt("未采集",14,Mint,true);liveState.VerticalAlignment=VerticalAlignment.Center;h.Children.Add(liveState);
+        liveState=Label("未采集",14,Mint,true);liveState.VerticalAlignment=VerticalAlignment.Center;h.Children.Add(liveState);
         Spaced(left,h,0,8);
-        var stage=new Grid{Height=193,Background=ColorOf("#0A1323")};
+        riotNote=Txt("Riot · 进入对局后自动检查，Jev 可独立运行",12,Grey,false,7);
+        var stage=new Grid{Height=174,Background=ColorOf("#0A1323")};
         frameView=new Image{Stretch=Stretch.Uniform};
         frameView.Cursor=Cursors.Hand;frameView.ToolTip="点击查看这次识别的血条位置和名字";
         frameView.MouseLeftButtonUp+=(s,e)=>ShowDetections();
-        frameHint=Txt("进入云顶对局后，点击「开始采集」\n也可导入一张截图，或先用模拟数据试跑。",14,Grey);
+        frameHint=Txt("进入对局后，点击「开始采集」\n也可导入截图，或在设置中运行模拟测试。",14,Grey);
         frameHint.TextAlignment=TextAlignment.Center;frameHint.VerticalAlignment=VerticalAlignment.Center;
         stage.Children.Add(frameView);stage.Children.Add(frameHint);Spaced(left,stage,0,9);
+        MakeEvidence(left,settings,compare);
+        learnToggle=Toggle("自动学习棋子",pref.AutoLearn);
+        learnToggle.ToolTip="核对购买、扣款和新增棋子。也可在备战时右键棋子，保留详情约 3 秒。只存本机特征，不保存图片。关闭后仍可使用已存外观。";
+        learnToggle.Click+=(s,e)=>{
+            bool old=pref.AutoLearn;
+            try{pref.AutoLearn=learnToggle.IsChecked==true;pref.Save();}
+            catch(Exception ex){pref.AutoLearn=old;learnToggle.IsChecked=old;UpdateLabel("设置保存失败 · "+ex.GetBaseException().Message);}
+            SyncControls();
+        };
+        manageLearned=Small("管理记忆",ManageLooks);
+        learningStatus=Txt("",12,Grey);learningStatus.VerticalAlignment=VerticalAlignment.Center;
+        var learnBar=new DockPanel();
+        DockAt(learnBar,learnToggle,Dock.Left);DockAt(learnBar,manageLearned,Dock.Right);learnBar.Children.Add(learningStatus);
+        learningRow=learnBar;
         var manual=new DockPanel();
         var erase=Small("取消修正",()=>{foreach(var f in edits)f.Clear();Recompute();});DockAt(manual,erase,Dock.Right);
-        manual.Children.Add(Label("手动补充或修正",15,White,true));Spaced(left,manual,0,5);
-        left.Children.Add(Txt("非空字段会持续覆盖识别结果。多个名称用空格分隔。",12,Grey,false,5));
+        manual.Children.Add(Label("手动补充或修正",15,White,true));Spaced(settings,manual,0,5);
+        settings.Children.Add(Txt("非空字段会持续覆盖识别结果。多个名称用空格分隔。",12,Grey,false,5));
         edits=Enumerable.Range(0,9).Select(i=>new TextBox{MaxLength=i<4?6:190}).ToArray();
         var numeric=new UniformGrid{Columns=4};var extra=new UniformGrid{Columns=2};
         var labels=new[]{"阶段  3-2","金币","等级","生命","商店","场上棋子","备战席","装备栏 / 散件","已激活羁绊  ·  例  3海之歌  2主宰"};
         for(int i=0;i<8;i++){
             (i<4?numeric:extra).Children.Add(FieldBox(labels[i],edits[i]));
-            edits[i].TextChanged+=(s,e)=>{if(s==edits[5])lineup.Clear();Recompute();};
+            edits[i].TextChanged+=(s,e)=>{if(s==edits[5]||s==edits[7])lineup.Clear();pace.Clear();Recompute();};
         }
-        left.Children.Add(numeric);left.Children.Add(extra);
-        left.Children.Add(FieldBox(labels[8],edits[8]));
-        edits[8].TextChanged+=(s,e)=>{lineup.Clear();Recompute();};
-        editHint=Txt("",12,Gold);left.Children.Add(editHint);
-        forgetLooks=Small("清除跨局外观",()=>{
-            if(stream!=null||importing||MessageBox.Show(this,"清除你为下局保存的全部棋子外观？内置样本和游戏设置会保留。","弈册",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            try{PersonalBook.Clear();SyncControls();State("已清除跨局外观");}
-            catch(Exception ex){State("清除失败  "+ex.Message,true);}
+        settings.Children.Add(numeric);settings.Children.Add(extra);
+        settings.Children.Add(FieldBox(labels[8],edits[8]));
+        edits[8].TextChanged+=(s,e)=>{lineup.Clear();pace.Clear();Recompute();};
+        editHint=Txt("",12,Gold);Spaced(left,editHint,0,3);
+        left.Children.Add(settings);
+        forgetLooks=Small("清除手动标名",()=>{
+            if(stream!=null||importing||MessageBox.Show(this,"清除你手动保存的棋子外观？自动学习和内置样本会保留。","弈册",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            try{PersonalBook.Clear();SyncControls();UpdateLabel("已清除手动标名");}
+            catch(Exception ex){UpdateLabel("清除失败  "+ex.Message);}
         });
         forgetLooks.HorizontalAlignment=HorizontalAlignment.Left;
-        left.Children.Add(forgetLooks);
+
         var right=new StackPanel();
-        feedback=new StackPanel();right.Children.Add(feedback);
-        liveAsk=Btn("AI 解读本轮",()=>AskLive());
+        fastToggle=Toggle("Jev 实时决策",false);
+        fastToggle.ToolTip="比较本轮运营、留牌和装备顺序。三张海克斯读全后自动对照。只在本机运行，商店刷新不触发推演。";
+        fastNote=Txt("",13,Mint,false,9);
+        fastReview=new JevLive((profile,query)=>jev.Run(profile,query,true),text=>{
+            if(closing||stream==null||fastToggle.IsChecked!=true||fastNote.Text==text)return;
+            fastNote.Text=text;
+            ShowJev(text);
+        });
+        fastToggle.Click+=(s,e)=>RefreshJev();
+        ApplyJevProfile();
+        mainGuide=new CoachView(this,false);
+        right.Children.Add(mainGuide.Root);
+        liveAsk=Btn("AI 解读本轮",()=>{ToggleDetails(true,2);AskLive();});
         aiNote=Txt("",12,Muted,false,7);
         aiText=Txt("",13,White);
         autoText=Toggle("DSH 实时推演",pref.Mode==1&&Coach.DshPath()!=""&&!preview);
         autoText.ToolTip="连续两帧方向稳定，且局面有变化后才发送文字。DSH 最短间隔 20 秒，可能联网计费。停止采集会终止推演。";
         autoText.Click+=(s,e)=>{if(autoText.IsChecked!=true)CancelCoach();SyncControls();};
-        DockAt(detailRow,Row(autoText,liveAsk),Dock.Right);
-        detailRow.Children.Add(liveDetail);
-        Spaced(left,aiNote,0,6);left.Children.Add(aiText);
-        liveRoot.Children.Add(Split(Box(Scroll(left),14),Box(Scroll(right),15),1.03));
+        DockAt(detailRow,Row(trackChoice,fastToggle,autoText,liveAsk),Dock.Right);
+        detailRow.Children.Add(new Border());
+        MakeDetails(right);
+        guideScroll=Scroll(right);
+        guideScroll.SizeChanged+=(s,e)=>{
+            mainGuide.FitHeight(e.NewSize.Height);
+            stage.Height=e.NewSize.Height<407?110:174;
+        };
+        liveRoot.Children.Add(Split(Box(Scroll(left),14),Box(guideScroll,15),.71));
         SyncControls();Recompute();
     }
     void LivePage(){
@@ -149,51 +257,71 @@ partial class Desk {
     void SyncControls(){
         if(liveRoot==null)return;
         bool active=stream!=null;
+        learnToggle.IsEnabled=Detector&&!active&&!importing;
+        manageLearned.IsEnabled=!active&&!importing;
+
+        string release=db.Set+"/"+db.CN+"/"+db.Patch;
+        if(learningVersion!=release){
+            learningVersion=release;autoSamples=new AutoLooks(db).Count;learnedMessage="";
+        }
+        learningStatus.Text=(active&&learnedMessage!=""?learnedMessage+" · ":"")+
+            "已存 "+autoSamples+" 个外观"+(learnToggle.IsChecked==true?"":" · 暂停新增");
+        learningStatus.Foreground=ColorOf(active&&learnedMessage!=""?Mint:Grey);
         liveRun.Content=active?"停止采集":"开始采集";liveRun.IsEnabled=!importing;
         liveRun.Background=ColorOf(active?"#FFAC91":Mint);
         liveSnap.IsEnabled=liveSample.IsEnabled=liveRate.IsEnabled=visionChoice.IsEnabled=!active&&!importing;
         liveType.IsEnabled=!active&&!importing&&recordJob==null;
         reviewVideo.IsEnabled=!active&&!importing&&recordJob==null;
+        if(reviewFromAnalysis!=null)reviewFromAnalysis.IsEnabled=reviewVideo.IsEnabled;
+        if(recordJob==null)recordStart.IsEnabled=!importing;
         calibrate.IsEnabled=latest!=null&&!importing;
         forgetLooks.Visibility=!active&&PersonalBook.Exists?Visibility.Visible:Visibility.Collapsed;
         forgetLooks.IsEnabled=!importing;
-        liveTop.Visibility=active?Visibility.Visible:Visibility.Collapsed;
-        liveDetail.Text=Detector?"点预览可标名 · 参战头像另列":BuiltIn?(VisionHost.Installed?"按场上棋子和羁绊选阵，商店仅提示目标牌。":"缺少本机模型，请检查 vision 文件夹。"):
+        UpdateActivity();
+        CaptureDescription();
+        liveDetail.Text=Detector?"已选择 YOLO，测试血条定位和棋盘识别。":BuiltIn?(VisionHost.Installed?"按场上棋子、羁绊、海克斯和装备选阵。":"缺少本机模型，请检查 vision 文件夹。"):
             visionChoice.SelectedIndex==3?"图片将发给所配置的本机接口。":"读取羁绊栏和商店，场上名字可手动补充。";
         autoText.Content=pref.Mode==1?"DSH 实时推演":"自动解读（≥45 秒）";
         autoText.IsEnabled=pref.Mode!=0;
         liveAsk.IsEnabled=pref.Mode!=0&&!asking&&advice!=null&&advice.CanAsk;
         liveAsk.Content=asking?"分析中…":pref.Mode==1?"推演本轮":"AI 解读本轮";
-        aiNote.Text=pref.Mode==0?"当前使用本地分析。可在「连接与更新」中选 DSH 或模型接口。":autoText.IsChecked==true&&pref.Mode==1?"开始采集后，局面稳定两帧再推演，至少间隔 20 秒。只发文字，可能联网计费。":autoText.IsChecked==true?"仅发送变化后的局面文字，可能联网计费。失败后暂停。":"仅手动发送文字，可能联网计费。";
+        aiNote.Text=pref.Mode==0?"当前使用本地分析。可在「设置 → 模型连接」选 DSH 或模型接口。":autoText.IsChecked==true&&pref.Mode==1?"开始采集后，局面稳定两帧再推演，至少间隔 20 秒。只发文字，可能联网计费。":autoText.IsChecked==true?"仅发送变化后的局面文字，可能联网计费。失败后暂停。":"仅手动发送文字，可能联网计费。";
     }
     void State(string message,bool error=false){
+        if(liveState!=null&&liveMessage!=message){
+            liveState.Text=message;liveState.ToolTip=message;liveState.Foreground=ColorOf(error?Gold:Mint);
+        }
         liveMessage=message;
-        if(liveState!=null){liveState.Text=message;liveState.Foreground=ColorOf(error?Gold:Mint);}
-        if(overlay!=null)DrawOverlay();
     }
     void DropFrame(){
-        recentPrep=null;
+        recentPrep=null;pace.Clear();
         if(detections!=null)detections.Close();
         latest=null;frameView.Source=null;frameHint.Visibility=Visibility.Visible;calibrate.IsEnabled=false;
         Recompute();
     }
     void EndLive(){
-        runNumber++;askVersion++;lineup.Clear();inference=new LiveTurn();
+        runNumber++;askVersion++;lineup.Clear();pace.Clear();matchPicks.Clear();if(pickWindow!=null)pickWindow.Close();inference=new LiveTurn();
         var cancel=stream;stream=null;if(cancel!=null)cancel.Cancel();
         if(stillJob!=null){stillJob.Cancel();stillJob=null;}
         if(activeVision!=null){activeVision.Dispose();activeVision=null;}
         if(overlay!=null)overlay.Close();
         if(liveRoot==null)return;
+        RefreshJev();riotNote.Text="Riot · 下次采集时自动检查，上次结果见「设置 → 接口与隐私」";
         importing=false;CancelCoach();if(pref.Mode!=1)autoText.IsChecked=false;lastSignature="";lastQuestion=DateTime.MinValue;
         foreach(var f in edits)f.Clear();DropFrame();
+        ToggleDetails(false);offline.Content=null;reviewKey="";
+        detailText.Text=positionText.Text=shopText.Text="";
         State("已停止 · 已清空预览与本轮数据");SyncControls();UpdateLabel();
     }
     void BeginLive(){
         if(stream!=null||importing)return;
         Settings vision;VisionSession local;
         if(!PrepareVision(false,out vision,out local))return;
+        learnedMessage="";
+        if(Detector&&local!=null&&learnToggle.IsChecked==true)local.EnableLearning();
         lineup.Clear();DropFrame();CancelCoach();inference=new LiveTurn();
         var source=new CancellationTokenSource();stream=source;int id=++runNumber;
+        RefreshJev();nextProbe=0;
         State("正在匹配游戏窗口…");SyncControls();UpdateLabel();overlayOnce=true;
         int type=liveType.SelectedIndex,seconds=Intervals[liveRate.SelectedIndex];
         var key=vision==null?"":password.Password;
@@ -212,13 +340,15 @@ partial class Desk {
                     }
                     if(!game.Alive){State("对局窗口已关闭");break;}
                     if(game.Minimized){
-                        if(latest!=null){CancelCoach();DropFrame();inference.Ready(used,null,0);}
+                        if(latest!=null){lineup.Clear();CancelCoach();DropFrame();inference.Ready(used,null,0);}
                         if(idle==DateTime.MinValue)idle=DateTime.UtcNow;
                         if(local!=null&&local.Host.Running&&(DateTime.UtcNow-idle).TotalSeconds>=30)local.Suspend();
                         State("游戏已最小化 · 暂停识别");await Task.Delay(1800,token);continue;
                     }
                     if(idle!=DateTime.MinValue&&local!=null)local.Forget();
                     idle=DateTime.MinValue;connected=true;
+                    long started=liveClock.ElapsedMilliseconds;
+                    ProbeGame(id,game.Title);
                     var map=regions;var snap=db;
                     if(latest==null)State("已连接"+game.Title+(local==null?" · 正在识别":" · 正在加载本机视觉"));
                     var frame=await Task.Run(async ()=>{
@@ -235,11 +365,13 @@ partial class Desk {
                     }else if(autoText.IsChecked==true&&advice!=null&&advice.CanAsk&&!asking&&
                              (DateTime.Now-lastQuestion).TotalSeconds>=45&&Signature()!=lastSignature)AskLive();
                     if(overlayOnce&&overlay==null&&!closing){overlayOnce=false;ShowOverlay();}
-                    if(!frame.Data.Draft&&vision!=null&&frame.Data.Mode!="OCR + 本机视觉"){vision=null;visionChoice.SelectedIndex=0;SyncControls();}
-                    await Task.Delay(seconds*1000,token);continue;
+                    if(!frame.Data.Draft&&vision!=null&&frame.Data.Mode!="OCR + 本机视觉"){vision=null;SelectVisionForSession(0);SyncControls();}
+                    await Task.Delay(JevLive.Delay(seconds,liveClock.ElapsedMilliseconds-started),token);continue;
                 }catch(Exception ex){
                     if(id!=runNumber||token.IsCancellationRequested)break;
                     if(game!=null){bool gone=!game.Alive;game.Dispose();game=null;if(gone)break;}
+                    if(local!=null)local.Forget();
+                    lineup.Clear();
                     if(latest!=null){CancelCoach();DropFrame();inference.Ready(used,null,0);}
                     State(ex is OperationCanceledException?"本次未收到新画面，正在重试":"等待重试  ·  "+ex.GetBaseException().Message,true);
                 }
@@ -255,9 +387,20 @@ partial class Desk {
         }
     }
     void Accept(ScanFrame frame){
+        // Imported and deliberately infrequent captures have no timely next frame.
+        if(stream==null||Intervals[liveRate.SelectedIndex]>6)frame.Data.Verifying=false;
+        if(stream!=null&&Detector&&frame.Data.Mode.StartsWith("YOLO")){
+            autoSamples=frame.Data.AutoCount;learnedMessage=frame.Data.AutoNote;
+        }
+        if(stream!=null&&fastToggle.IsChecked==true&&!jevSettings.External)jev.KeepWarm();
         latest=frame;frameView.Source=frame.Image;frameHint.Visibility=Visibility.Collapsed;
-        State(frame.Source+"   "+frame.Time.ToString("HH:mm:ss")+"   ·   "+frame.Width+"×"+frame.Height+"   ·   "+frame.Elapsed+" ms");
-        Recompute(true);SyncControls();
+        if(stream!=null){
+            matchPicks.Observe(db,frame.Data,liveClock.ElapsedMilliseconds);
+            if(matchPicks.Confirming)frame.Data.Verifying=true;
+        }
+        State((stream!=null?"采集中":"单帧预览")+"   ·   "+frame.Width+" × "+frame.Height);
+        liveState.ToolTip=frame.Source+"   "+frame.Time.ToString("HH:mm:ss")+"   ·   "+frame.Elapsed+" ms";
+        Recompute(true);
     }
     Window detections;
     void ShowDetections(){
@@ -281,7 +424,7 @@ partial class Desk {
         double scale=layer.Height/810;
         foreach(var hit in data.Locations){
             string color=hit.Name==""?Gold:hit.Reserve?"#98C8FF":Mint;
-            var tag=Txt(hit.Name==""?"?":hit.Name,Math.Max(10,13*scale),color,true);
+            var tag=Txt(hit.Name==""?"?":hit.Name+(hit.Stars>1?" "+hit.Stars+"★":""),Math.Max(10,13*scale),color,true);
             var box=new Border{Padding=new Thickness(4,0,4,0),Background=ColorOf(Ink),Child=tag,
                 CornerRadius=new CornerRadius(3),BorderBrush=ColorOf(color),BorderThickness=new Thickness(1),
                 ToolTip=(hit.Reserve?"备战席":"场上")+" · "+(hit.FromDetector?"YOLO":"血条补检")+(hit.Proof==""?"":" · "+hit.Proof)+(hit.Name==""?" · 证据不足":hit.Support!=""?" · 羁绊印证 "+hit.Support:" · 外观匹配")};
@@ -316,17 +459,19 @@ partial class Desk {
         if(teach){
             var save=Small(live?"记住本局外观":"确认本图名字",()=>{
                 if(selectedHit==null||list.SelectedItem==null){info.Text="请先点一个标签并选择英雄。";return;}
+                if(selectedHit.Vector==null){info.Text="外观被遮挡，请换一帧清晰画面再标名。";return;}
                 string name=(string)list.SelectedItem;
                 if(db!=catalog||importing||activeVision!=session||(!live&&latest!=frozen)){info.Text="画面或资料已切换，请重新打开预览。";return;}
                 if(live&&!session.Label(selectedHit,name,catalog)){info.Text="正在识别，请稍后重试。";return;}
                 selectedHit.Name=selectedHit.Candidate=name;selectedHit.Support=selectedHit.Reserve?"":CpuBoard.Support(catalog,TraitRules.For(catalog),data,name);
-                selectedHit.Proof="手动确认";
+                selectedHit.Proof="手动确认";selectedHit.Stars=0;selectedHit.Worn=new string[0];
                 var box=tags[selectedHit];string color=selectedHit.Reserve?"#98C8FF":Mint;
                 box.Child=Txt(name,Math.Max(10,13*scale),color,true);box.BorderBrush=ColorOf(color);box.ToolTip="手动确认";
                 box.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));Canvas.SetLeft(box,selectedHit.X-box.DesiredSize.Width/2);
                 data.Board=data.Locations.Where(h=>!h.Reserve&&h.Name!="").Select(h=>h.Name).ToArray();
                 data.Bench=data.Locations.Where(h=>h.Reserve&&h.Name!="").Select(h=>h.Name).ToArray();
                 data.MatchedTraits=data.Locations.Count(h=>!h.Reserve&&h.Name!=""&&h.Support!="");
+                data.Verifying=false;data.BoardEvent="";
                 data.Notice="已手动标名。场上 "+(data.BoardCount??0)+" 枚，已标出 "+data.Board.Length+" 枚。";
                 info.Text="已确认 "+name+(live?"，后续采集会匹配这个外观。":"，仅用于本图。");
                 if(remember.IsChecked==true){
@@ -368,6 +513,7 @@ partial class Desk {
     }
     Readout ReadFields(){
         var r=latest==null?new Readout{Mode="手动"}:latest.Data.Copy();
+        matchPicks.Validate(db);r.Chosen=matchPicks.Names;
         var warnings=new List<string>();var values=edits.Select(x=>x.Text.Trim()).ToArray();
         if(values[0]!=""){r.Stage=Readout.ParseStage(values[0]);if(r.Stage=="")warnings.Add("阶段格式为 3-2");}
         if(values[1]!=""){r.Gold=Readout.Number(values[1],0,999);if(r.Gold==null)warnings.Add("检查金币");}
@@ -377,10 +523,13 @@ partial class Desk {
             var entries=i==7?db.Gear:db.Heroes;
             var list=Readout.Names(entries,values[i],i==4?5:24);
             if(list.Length==0||list.Length<System.Text.RegularExpressions.Regex.Split(values[i],@"[\s、，,;/；|]+").Length)warnings.Add("有未匹配名称");
-            if(i==4)r.Shop=list;if(i==5){r.Board=list;r.BoardCount=null;r.MatchedTraits=0;r.Notice="场上名单已手动修正。";}if(i==6){r.Bench=list;r.BenchCount=null;}if(i==7)r.Items=list;
+            if(i==4)r.Shop=list;
+            if(i==5){r.Board=list;r.BoardCount=null;r.MatchedTraits=0;r.Verifying=false;r.BoardEvent="";r.Notice="场上名单已手动修正。";}
+            if(i==6){r.Bench=list;r.BenchCount=null;r.BoardEvent="";}
+            if(i==7)r.Items=list;
         }
         if(values[8]!=""){
-            bool invalid;r.TraitPanel=TraitRules.For(db).Manual(values[8],out invalid);r.ManualTraits=true;
+            bool invalid;r.TraitPanel=TraitRules.For(db).Manual(values[8],out invalid);r.ManualTraits=true;r.Verifying=false;
             if(invalid)warnings.Add("检查羁绊名及激活人数");
         }
         editHint.Text=warnings.Count>0?string.Join(" · ",warnings.Distinct()):values.Any(x=>x!="")?"已应用手动修正，换局前请清空。":"";
@@ -392,67 +541,32 @@ partial class Desk {
     static string TraitLabel(LiveAdvice a){
         return a.TraitText==""?"羁绊暂未确认":"激活  "+a.TraitText+"    ·    "+a.TraitSource;
     }
+    string VisibleRoster(Readout r){
+        if((r.Partial||r.Verifying)&&Recent()&&recentPrep.Board.Length>0){
+            return "最近备战 "+recentPrep.Stage+" · "+recentPrep.FieldNames()+
+                (r.InCombat?"  ·  交战中":r.Verifying?"  ·  正在核对变化":"  ·  当前画面不完整");
+        }
+        return r.UnitSummary();
+    }
     void Recompute(bool newFrame=false){
         if(liveRoot==null||edits==null)return;
         var r=ReadFields();used=r;
         string prior=advice!=null&&advice.Goal!=null?advice.Goal.Id:"";advice=null;
-        feedback.Children.Clear();var a=feedback.Children;
-        var head=new DockPanel();DockAt(head,Pill(r.Mode,Mint,Dark),Dock.Right);head.Children.Add(Label("本轮识别",17,White,true));a.Add(head);
-        var cells=new UniformGrid{Columns=4,Margin=new Thickness(0,11,0,9)};
-        string[] names={"阶段","金币",r.Xp.HasValue?"等级 · "+r.Xp+"/"+r.NextXp+" 经验":"等级","生命"};string[] readings={r.Stage,r.Gold.ToString(),r.Level.ToString(),r.Hp.ToString()};
-        for(int i=0;i<4;i++){
-            var pair=new StackPanel();
-            pair.Children.Add(Label(names[i],12,Grey));
-            pair.Children.Add(Label(readings[i]==""?"—":readings[i],20,i==1?Gold:White,true));
-            Spaced(cells,new Border{Child=pair,Background=ColorOf(Dark),CornerRadius=new CornerRadius(6),Padding=new Thickness(10,6,5,6)},6);
+        if(newFrame&&stream!=null&&!r.Partial&&!r.Verifying&&!r.Draft&&(r.Board.Length>0||r.TraitPanel.Count>0)){
+            recentPrep=r.Copy();recentAt=DateTime.UtcNow;prepVersion=db.Set+"/"+db.Patch;
         }
-        a.Add(cells);
-        if(r.Notice!="")a.Add(Txt(r.Notice,12,Gold,false,6));
-        if(r.BattleRoster.Length>0)a.Add(Txt("近期参战头像（不计入当前阵容）  "+string.Join("、",r.BattleRoster),13,"#98C8FF",false,6));
-        if(!r.HasSignal()&&stream==null&&trackChoice.IsChecked!=true){
-            a.Add(Txt(latest==null?"根据场上棋子与已激活羁绊匹配阵容。商店仅提示目标牌，备战席仅用于查缺。":"没有读到有效字段。请在左侧校准识别区，或手动补充。",14,Grey,false,20));
-        }else{
-            if(newFrame&&stream!=null&&!r.Partial&&(r.Board.Length>0||r.TraitPanel.Count>0)){
-                recentPrep=r.Copy();recentAt=DateTime.UtcNow;prepVersion=db.Set+"/"+db.Patch;
-            }
-            var plan=LiveAdvice.Calculate(db,trackChoice.IsChecked==true?selected:null,DraftContext(r),stream==null?null:lineup,newFrame);advice=plan;
-            if(r.Draft){
-                a.Clear();a.Add(DraftPanel(plan,r,false));
-                CancelCoach();if(overlay!=null)DrawOverlay();SyncControls();return;
-            }
-            if(plan.Goal!=null)a.Add(Txt(plan.Goal.Name+"    ·    前四 "+plan.Goal.Top4.ToString("0.##")+"%",17,White,true,6));
-            if(plan.Action!=""){
-                a.Add(NoticeBlock("这回合先做",plan.Action,Mint));
-                a.Add(NoticeBlock("升级与搜牌",plan.Plan,Gold));
-                a.Add(NoticeBlock("装备分配",plan.Equip,Gold));
-            }
-            if(r.BoardCount.HasValue||r.BenchCount.HasValue||r.Board.Length+r.Bench.Length>0)a.Add(Txt(r.UnitSummary(),13,White,false,5));
-            a.Add(Txt(TraitLabel(plan),14,plan.TraitText==""?Grey:Mint,true,7));
-            if(plan.Goal==null)a.Add(Txt("等待场上信息",16,Gold,true,3));
-            a.Add(Txt(plan.Why,13,plan.Held?Gold:Grey,false,8));
-            if(r.Items.Length>0)a.Add(Txt("装备栏  "+LiveAdvice.NameList(r.Items),13,White,false,4));
-            if(r.Worn.Length>0)a.Add(Txt("已穿戴  "+LiveAdvice.NameList(r.Worn),12,Grey,false,4));
-            if(r.Shop.Length>0)a.Add(Txt("商店   ·   仅高亮目标牌",12,Grey,false,4));
-            var shop=new WrapPanel();
-            foreach(string s in r.Shop){
-                var chip=Row(Tile(Formations.Hero(db,s),s,28),Label("  "+s,12,plan.Hits.Contains(s)?Mint:White,true));
-                Spaced(shop,chip,10,4);
-            }
-            a.Add(shop);
-            if(plan.Goal!=null&&!plan.Held)a.Add(NoticeBlock("商店",plan.Focus,Gold));
-            a.Add(NoticeBlock("经济",plan.Economy,Gold));
-            if(plan.Goal!=null&&!plan.Held){
-                if(plan.Position!="")a.Add(NoticeBlock("站位",plan.Position,Gold));
-                if(plan.Alternate!="")a.Add(Txt(plan.Alternate,12,Grey,false,10));
-            }
-        }
+        var context=DraftContext(r);
+        bool pinned=trackChoice.IsChecked==true&&selected!=null;
+        advice=LiveAdvice.Calculate(db,pinned?selected:null,context,stream==null?null:lineup,newFrame);
+        Present(r,pinned);
+        if(stream!=null&&fastToggle.IsChecked==true)fastReview.Observe(jevSettings,db,latest==null?null:context,advice);
         if(prior!=""&&(advice==null||!advice.CanAsk||prior!=advice.Goal.Id))CancelCoach();
         else if(!asking&&advice!=null&&advice.CanAsk&&lastSignature!=""&&Signature()!=lastSignature&&
                 aiText.Text.Contains(" 的解读")&&!aiText.Text.Contains("局面已更新"))
-            aiText.Text=aiText.Text.Replace(" 的解读"," 的解读（局面已更新）");
+            {aiText.Text=aiText.Text.Replace(" 的解读"," 的解读（局面已更新）");MarkAI();}
         if(overlay!=null)DrawOverlay();SyncControls();
     }
-    string Signature(){return used.Summary()+"|"+used.Xp+"|"+advice.TraitText+"|"+used.UnitSummary()+"|"+string.Join(",",used.Items)+"|"+string.Join(",",used.Worn)+"|"+advice.Goal.Id;}
+    string Signature(){return used.Summary()+"|"+used.Xp+"|"+advice.TraitText+"|"+used.UnitSummary()+"|"+string.Join(",",used.Items)+"|"+string.Join(",",used.Worn)+"|"+string.Join(",",used.Chosen)+"|"+advice.Goal.Id;}
     async void AskLive(){
         if(asking||advice==null||!advice.CanAsk||pref.Mode==0)return;
         var now=DateTime.Now;lastQuestion=now;lastSignature=Signature();
@@ -460,50 +574,11 @@ partial class Desk {
         if(pref.Mode==1)inference.Sent(used,advice,liveClock.ElapsedMilliseconds);
         var cfg=pref;string token=password.Password;
         string text=LiveAdvice.Question(db,used,advice),tag=(latest==null?now:latest.Time).ToString("HH:mm:ss");
-        asking=true;aiText.Text="正在解读 "+tag+" 的数据…";SyncControls();
+        asking=true;aiText.Text="正在解读 "+tag+" 的数据…";MarkAI();SyncControls();
         try{
             var result=await Task.Run(()=>cfg.Mode==1?Coach.Dsh(text,job.Token,45000):Coach.Model(cfg,token,text));
             if(seq==askVersion)aiText.Text=tag+(advice!=null&&advice.CanAsk&&Signature()==lastSignature?" 的解读":" 的解读（局面已更新）")+"  ·  "+LiveAdvice.CheckAnswer(result);
         }catch(Exception ex){if(seq==askVersion){autoText.IsChecked=false;aiText.Text="本轮请求失败  "+ex.GetBaseException().Message;}}
-        finally{if(coachJob==job)coachJob=null;job.Dispose();asking=false;if(!closing){SyncControls();if(overlay!=null)DrawOverlay();}}
-    }
-    void ShowOverlay(){
-        if(overlay!=null){overlay.Activate();return;}
-        overlayOnce=false;
-        overlayBody=new StackPanel();var root=new DockPanel();
-        var stop=Small("停止并清空",()=>EndLive());
-        var head=new DockPanel();DockAt(head,stop,Dock.Right);head.Children.Add(Label("弈册  /  本轮教学",15,Mint,true));DockAt(root,head,Dock.Top,8);
-        root.Children.Add(Scroll(overlayBody));
-        overlay=new Window{Title="弈册  ·  动态教学",Width=360,Height=395,MinWidth=285,MinHeight=160,ShowActivated=false,Topmost=true,FontFamily=FontFamily,Background=ColorOf(PanelBg),Content=Box(root,12)};
-        overlay.Closed+=(s,e)=>{overlay=null;overlayBody=null;};DrawOverlay();overlay.Show();
-    }
-    void DrawOverlay(){
-        var a=overlayBody.Children;a.Clear();a.Add(Txt(liveMessage,12,Grey,false,5));
-        if(recordJob!=null)a.Add(Row(Small("标记录像",MarkRecording),Small("停止录像",StopRecording)));
-        if(used!=null&&used.Draft&&advice!=null){a.Add(DraftPanel(advice,used,true));return;}
-        if(advice!=null&&advice.CanAsk&&advice.Action!=""){
-            a.Add(Txt(advice.Goal.Name,16,Mint,true,5));
-            a.Add(Txt(advice.Action,14,White,true,6));
-            a.Add(Txt(advice.Plan,13,Gold,true,6));
-            a.Add(Txt(advice.Equip,13,White,false,6));
-            a.Add(Txt(advice.Position,12,Grey,false,6));
-        }
-        if(used!=null){
-            a.Add(Txt(used.Summary(),13,White,true,5));
-            if(used.BoardCount.HasValue||used.BenchCount.HasValue||used.Board.Length+used.Bench.Length>0)a.Add(Txt(used.UnitSummary(),12,Grey,false,4));
-            if(used.BattleRoster.Length>0)a.Add(Txt("近期参战头像（不计入当前阵容）  "+string.Join("、",used.BattleRoster),12,"#98C8FF",false,4));
-            if(used.Items.Length>0)a.Add(Txt("装备  "+LiveAdvice.NameList(used.Items),12,Grey,false,4));
-            if(used.Worn.Length>0)a.Add(Txt("已穿戴  "+LiveAdvice.NameList(used.Worn),12,Grey,false,4));
-            if(used.Notice!="")a.Add(Txt(used.Notice,12,Gold,false,6));
-        }
-        if(editHint.Text!="")a.Add(Txt(editHint.Text,12,Gold,false,5));
-        if(advice!=null){
-            a.Add(Txt(TraitLabel(advice),13,Mint,true,5));
-            if(advice.Goal!=null&&advice.Action=="")a.Add(Txt(advice.Goal.Name,16,White,true,4));
-            a.Add(Txt(advice.Why,12,advice.Held?Gold:Grey,false,5));
-            if(advice.CanAsk)a.Add(Txt(advice.Focus,14,Gold,true,7));
-            a.Add(Txt(advice.Economy,13,White,false,6));
-        }else a.Add(Txt("等待可识别的画面。",13,Grey));
-        if(aiText.Text!="")a.Add(Txt(aiText.Text,13,Mint));
+        finally{if(coachJob==job)coachJob=null;job.Dispose();asking=false;if(!closing){MarkAI();SyncControls();if(overlay!=null)DrawOverlay();}}
     }
 }

@@ -310,14 +310,25 @@ partial class Desk {
             Background=ColorOf(PanelBg),FontFamily=FontFamily,Content=Box(Scroll(Details(t,state,true)),14)};
         pin.Closed+=(s,e)=>pin=null;pin.Show();
     }
+    readonly string[] catalogSearch={"",""};
     void CatalogPage(bool hero){
         var pane=new DockPanel();
-        var input=new TextBox{Width=285,MaxLength=80,Margin=new Thickness(0,0,15,0)};
-        var hint=Label(hero?"按英雄或羁绊查找，例如「艾希」":"按成装或散件查找，例如「大剑 拳套」",14,Grey);
-        DockAt(pane,Row(input,hint),Dock.Top,12);
+        var bar=new DockPanel();
+        var heroes=Btn("英雄图鉴",()=>Go(1));var gear=Btn("装备合成",()=>Go(2));
+        Active(heroes,hero);Active(gear,!hero);
+        DockAt(bar,Row(heroes,gear),Dock.Left);
+        var count=Label("",13,Grey);count.Margin=new Thickness(12,0,0,0);
+        DockAt(bar,count,Dock.Right);
+        int index=hero?0:1;
+        var input=new TextBox{MaxLength=80,Text=catalogSearch[index],Padding=new Thickness(12,7,12,7),VerticalContentAlignment=VerticalAlignment.Center};
+        var hint=Label(hero?"搜索英雄、羁绊或定位":"搜索装备名称或合成散件，例如「大剑 拳套」",13,Muted);
+        hint.Margin=new Thickness(13,0,8,0);hint.IsHitTestVisible=false;
+        var search=new Grid{Margin=new Thickness(6,0,0,0)};search.Children.Add(input);search.Children.Add(hint);
+        bar.Children.Add(search);DockAt(pane,bar,Dock.Top,12);
         var stack=new StackPanel();var sc=Scroll(stack);pane.Children.Add(sc);
         Action render=()=>{
-            stack.Children.Clear();sc.ScrollToTop();
+            stack.Children.Clear();sc.ScrollToTop();catalogSearch[index]=input.Text;
+            hint.Visibility=input.Text==""?Visibility.Visible:Visibility.Collapsed;
             var matches=(hero?db.Heroes:db.Gear).Where(x=>Db.Has(x.Name+" "+x.Info+" "+x.Role,input.Text))
                 .OrderByDescending(x=>x.Info.Length>0).ThenBy(x=>hero&&x.Cost==0?10:x.Cost).ThenBy(x=>x.Name);
             foreach(var x in matches){
@@ -338,6 +349,7 @@ partial class Desk {
                 Spaced(p,header,0,5);p.Children.Add(Txt(x.Detail,14,"#C6D6E9"));
                 body.Children.Add(p);Spaced(stack,Box(body,14),10,8);
             }
+            count.Text=stack.Children.Count+(hero?" 名英雄":" 件装备");
             if(stack.Children.Count==0)stack.Children.Add(Txt("没有匹配项，试试更短的关键词。"));
         };
         input.TextChanged+=(s,e)=>render();render();host.Content=pane;

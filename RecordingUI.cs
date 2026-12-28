@@ -26,58 +26,92 @@ partial class Desk {
         public FolderOwner(Window w){Handle=new System.Windows.Interop.WindowInteropHelper(w).Handle;}
     }
     static readonly int[] VideoRates={5,10,15};
-    const string RecordHelp="仅录游戏窗口 · 静音 MP4 · 可单独录像，无需开始采集。点击「标记」记下需要复查的时间点。";
+
     GameRecording recordJob;
     CancellationTokenSource recordStop;
     DispatcherTimer recordTimer;
     TextBox recordPath;
-    Button recordTop,recordPick,recordMark,recordStart,reviewVideo;
+    Button recordTop,recordPick,recordMark,recordStart,reviewVideo,savePath,restorePath;
     ComboBox recordRate;
-    TextBlock recordNote;
+    TextBlock recordNote,recordFeedback,recordHint;
     RecordPrefs recordingPrefs;
     int RecordFps {get{return VideoRates[Math.Max(0,recordRate.SelectedIndex)];}}
 
     UIElement RecordingBar(){
         recordingPrefs=RecordPrefs.Load();
-        var panel=new StackPanel();
-        var row=new DockPanel();
-        var title=Label("对局录像",14,White,true);
-        title.Margin=new Thickness(0,0,13,0);title.VerticalAlignment=VerticalAlignment.Center;
-        DockAt(row,title,Dock.Left);
-        recordPath=new TextBox{Text=recordingPrefs.Directory??"",MaxLength=240,Height=31,Padding=new Thickness(9,4,9,4),
-            FontSize=13,VerticalContentAlignment=VerticalAlignment.Center,ToolTip="选择文件夹或粘贴完整目录，按回车保存。只在本机记录这个路径。"};
-        var hint=Txt("选择录像目录，或粘贴文件夹路径",12,Grey);
-        hint.IsHitTestVisible=false;hint.VerticalAlignment=VerticalAlignment.Center;hint.Margin=new Thickness(10,0,0,0);
-        hint.Visibility=recordPath.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
-        recordPath.TextChanged+=(s,e)=>hint.Visibility=recordPath.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+        if(!VideoRates.Contains(recordingPrefs.Fps))recordingPrefs.Fps=5;
+        recordPath=new TextBox{Text=recordingPrefs.Directory??"",MaxLength=240,Height=35,Padding=new Thickness(10,4,10,4),
+            VerticalContentAlignment=VerticalAlignment.Center,ToolTip="选择文件夹或粘贴目录后按回车保存"};
+        recordFeedback=Txt("",13,Grey);
+        recordHint=Label("粘贴本机目录，或点击右侧选择文件夹",13,Muted);
+        recordHint.IsHitTestVisible=false;recordHint.Margin=new Thickness(12,0,0,0);
+        recordPick=Btn("选择文件夹",ChooseDirectory);
+        savePath=Btn("保存路径",()=>SaveDirectory(),true);
+        restorePath=Btn("撤销",()=>{recordPath.Text=recordingPrefs.Directory??"";DirectoryStatus();});
+        recordPath.TextChanged+=(s,e)=>DirectoryStatus();
         recordPath.KeyDown+=(s,e)=>{if(e.Key==Key.Enter){e.Handled=true;SaveDirectory();}};
-        var box=new Grid{Margin=new Thickness(0,0,8,0)};
-        box.Children.Add(recordPath);box.Children.Add(hint);
-        recordPick=Small("选择目录",ChooseDirectory);
-        var open=Small("打开目录",OpenDirectory);
-        recordRate=SelectList(VideoRates.Select(i=>i+" 帧/秒").ToArray(),Math.Max(0,Array.IndexOf(VideoRates,recordingPrefs.Fps)),102);
-        recordRate.ToolTip="训练采样建议 5 帧/秒。10 或 15 帧运动更连贯，文件更大。";
-        recordRate.SelectionChanged+=(s,e)=>{if(!string.IsNullOrWhiteSpace(recordPath.Text)&&recordJob==null)SaveDirectory();};
-        recordMark=Small("标记",MarkRecording);
-        recordMark.IsEnabled=false;recordMark.ToolTip="为当前录像标记时间，用于复查漏识别或认错的棋子。停止后生成同名 .marks.csv。";
-        recordStart=Small("开始录像",ToggleRecording,true);
+        recordRate=SelectList(VideoRates.Select(i=>i+" 帧 / 秒").ToArray(),Array.IndexOf(VideoRates,recordingPrefs.Fps),162);
+        recordRate.SelectionChanged+=(s,e)=>{
+            if(recordJob!=null||recordingPrefs.Fps==RecordFps)return;
+            var next=new RecordPrefs{Directory=recordingPrefs.Directory,Fps=RecordFps};
+            try{
+                next.Save();recordingPrefs=next;DirectoryStatus();
+                UpdateLabel("录像帧率已保存 · "+next.Fps+" 帧 / 秒");
+            }catch(Exception ex){
+                recordRate.SelectedIndex=Array.IndexOf(VideoRates,recordingPrefs.Fps);
+                DirectoryStatus("帧率未保存 · "+ex.GetBaseException().Message,true);
+            }
+        };
+        recordNote=Label("",12,Grey);recordNote.Visibility=Visibility.Collapsed;
+        recordMark=Btn("标记",MarkRecording);
+        recordMark.IsEnabled=false;recordMark.Visibility=Visibility.Collapsed;
+        recordMark.ToolTip="为当前录像标记时间，停止后生成同名 .marks.csv。";
+        recordStart=Btn("开始录像",ToggleRecording);
         recordStart.Margin=new Thickness(0);
-        recordStart.ToolTip="只录上方选定的游戏窗口，不录桌面、麦克风或系统声音。";
-        reviewVideo=Small("录像标注",OpenRecording);
-        reviewVideo.ToolTip="停止采集与录像后，从本地 MP4 选择一帧标名。只用本机 YOLO，不调用 DSH。";
-        DockAt(row,Row(recordPick,open,reviewVideo,recordRate,recordMark,recordStart),Dock.Right);
-        row.Children.Add(box);panel.Children.Add(row);
-        recordNote=Txt(RecordHelp,12,Grey);
-        recordNote.TextWrapping=TextWrapping.NoWrap;recordNote.TextTrimming=TextTrimming.CharacterEllipsis;
-        recordNote.Margin=new Thickness(0,4,0,0);panel.Children.Add(recordNote);
+        recordStart.ToolTip="可独立录像，仅捕获游戏窗口，静音 MP4。";
+        reviewVideo=Btn("录像标注",OpenRecording);
+        reviewVideo.ToolTip="停止采集和录像后，可导入本机 MP4 逐帧核对。";
+        var setup=IconButton("录像设置",VideoIcon,()=>OpenSettings(SettingTab.Recording));
+        setup.ToolTip="保存路径、录像帧率和打开目录";
         recordTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(400)};
         recordTimer.Tick+=(s,e)=>RecordStatus();
-        return new Border{CornerRadius=new CornerRadius(8),Background=ColorOf(PanelBg),Padding=new Thickness(12,8,12,6),Child=panel};
+        DirectoryStatus();
+        return Row(setup,reviewVideo,recordMark,recordStart);
+    }
+    FrameworkElement RecordingPreferences(){
+        var panel=new StackPanel();
+        var pathRow=new DockPanel();
+        recordPick.Margin=new Thickness(8,0,0,0);DockAt(pathRow,recordPick,Dock.Right);
+        var entry=new Grid();entry.Children.Add(recordPath);entry.Children.Add(recordHint);pathRow.Children.Add(entry);
+        var pathBox=new StackPanel();
+        Spaced(pathBox,pathRow,0,12);
+        var actions=Row(restorePath,savePath,Btn("打开目录",OpenDirectory));
+        var state=new DockPanel();DockAt(state,actions,Dock.Right);
+        recordFeedback.VerticalAlignment=VerticalAlignment.Center;
+        recordFeedback.Margin=new Thickness(0,0,12,0);state.Children.Add(recordFeedback);pathBox.Children.Add(state);
+        panel.Children.Add(SettingCard("录像保存路径","选择文件夹后自动保存。手动输入后，按回车或点击「保存路径」。",pathBox));
+        panel.Children.Add(SettingCard("录制质量",null,SettingRow("录像帧率","训练采样建议用 5 帧。10 或 15 帧更流畅，文件也更大。",recordRate)));
+        panel.Children.Add(SettingCard("录像与标注","只录游戏窗口，保存为静音 MP4。教学采集与录制可单独使用。点「标记」可在录像旁保存对应的时间点。",
+            Row(Btn("前往实时教学",()=>Go(5)))));
+        return panel;
+    }
+    void DirectoryStatus(string text="",bool error=false){
+        bool on=recordJob!=null,dirty=recordPath.Text!=(recordingPrefs.Directory??"");
+        recordPath.IsReadOnly=on;
+        recordPick.IsEnabled=recordRate.IsEnabled=!on;
+        savePath.IsEnabled=!on&&dirty;
+        restorePath.Visibility=!on&&dirty?Visibility.Visible:Visibility.Collapsed;
+        recordHint.Visibility=recordPath.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+        recordFeedback.Text=text!=""?text:on?"录像中，结束后可修改设置。":dirty?"路径尚未保存":String.IsNullOrWhiteSpace(recordingPrefs.Directory)?"首次录像时也可选择目录。":"已保存到本机";
+        recordFeedback.Foreground=ColorOf(error||dirty?Gold:on||recordingPrefs.Directory==""?Grey:Mint);
     }
     void RecordMessage(string message,string color=Grey,string tip=null){
+        if(page==3&&recordJob==null)UpdateLabel(message);
         recordNote.Text=message;recordNote.Foreground=ColorOf(color);recordNote.ToolTip=tip??message;
+        recordNote.Visibility=string.IsNullOrEmpty(message)?Visibility.Collapsed:Visibility.Visible;
     }
     bool SaveDirectory(){
+        if(recordJob!=null)return false;
         try{
             var path=GameRecording.ValidateFolder(recordPath.Text);
             if(recordingPrefs.Directory!=path||recordingPrefs.Fps!=RecordFps){
@@ -85,9 +119,9 @@ partial class Desk {
                 cfg.Save();recordingPrefs=cfg;
             }
             recordPath.Text=path;
-            RecordMessage("已记住录像目录 · "+RecordHelp);
+            DirectoryStatus("已保存，下次录像自动使用");
             return true;
-        }catch(Exception ex){RecordMessage("目录未保存 · "+ex.GetBaseException().Message,Gold);return false;}
+        }catch(Exception ex){DirectoryStatus("目录未保存 · "+ex.GetBaseException().Message,true);return false;}
     }
     bool ChooseFolder(){
         using(var pick=new Forms.FolderBrowserDialog{Description="选择对局录像保存目录",ShowNewFolderButton=true}){
@@ -103,15 +137,16 @@ partial class Desk {
             var path=recordPath.Text.Trim().Trim('"');
             if(path.Length<3||path[1]!=':'||!Directory.Exists(path))throw new IOException("请先选择有效的本机录像目录");
             Process.Start(new ProcessStartInfo(Path.GetFullPath(path)){UseShellExecute=true,Verb="open"});
-        }catch(Exception ex){RecordMessage(ex.GetBaseException().Message,Gold);}
+        }catch(Exception ex){DirectoryStatus(ex.GetBaseException().Message,true);}
     }
     void RecordControls(){
         bool on=recordJob!=null;
-        recordPath.IsReadOnly=on;
-        recordPick.IsEnabled=recordRate.IsEnabled=!on;
+        DirectoryStatus();
+        recordMark.Visibility=on?Visibility.Visible:Visibility.Collapsed;
+        reviewVideo.Visibility=on?Visibility.Collapsed:Visibility.Visible;
         recordStart.Content=on?"停止录像":"开始录像";
-        recordStart.Background=ColorOf(on?"#FF9CAE":Mint);
-        recordTop.Visibility=on?Visibility.Visible:Visibility.Collapsed;
+        recordStart.Background=ColorOf(on?"#A23850":"#263754");
+        UpdateActivity();
         recordTop.IsEnabled=recordStart.IsEnabled=true;
         recordMark.IsEnabled=false;
         SyncControls();UpdateLabel();
@@ -140,9 +175,12 @@ partial class Desk {
     }
     async void ToggleRecording(){
         if(recordJob!=null){StopRecording();return;}
-        if(closing)return;
-        if(string.IsNullOrWhiteSpace(recordPath.Text)&&!ChooseFolder())return;
-        if(!SaveDirectory())return;
+        if(closing||importing)return;
+        if(recordPath.Text!=(recordingPrefs.Directory??"")){
+            OpenSettings(SettingTab.Recording);DirectoryStatus("请先保存或撤销修改后的路径，再开始录像。",true);return;
+        }
+        if(string.IsNullOrWhiteSpace(recordingPrefs.Directory)&&!ChooseFolder())return;
+        if(!SaveDirectory()){OpenSettings(SettingTab.Recording);return;}
         var cancel=recordStop=new CancellationTokenSource();
         var job=recordJob=new GameRecording(recordingPrefs.Directory,RecordFps,db.Set,db.Patch,cancel.Token);
         int type=liveType.SelectedIndex;

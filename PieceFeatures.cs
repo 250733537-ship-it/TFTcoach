@@ -9,6 +9,13 @@ using System.Text;
 
 public sealed class PieceHit {
     internal byte[] Vector,Anchor;
+    internal bool Automatic;
+    internal string Prediction="";
+    internal double Confidence,Lead;
+    internal int Badge;
+    internal bool Recovered,Classified,UnderPanel;
+    public int Stars,Votes;
+    public string[] Worn=new string[0];
     public string Proof="";
     public int X,Y;
     public bool Reserve,FromDetector;
@@ -74,10 +81,83 @@ internal static class PieceFeatures {
             if(i!=0||j!=0)best=Math.Max(best,Score(a,b,i,j));
         return best;
     }
+    // Compare only the visible top of an established track when a tooltip
+    // has hidden its feet. This is never sufficient to name a new position.
+    internal static double Upper(byte[] a,byte[] b){
+        double best=0;
+        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+            double dot=0,left=0,right=0;
+            for(int y=1;y<=5;y++)for(int x=2;x<=8;x++){
+                int j=(y*W+x)*D,k=j+(dy*W+dx)*D;
+                for(int i=0;i<6;i++){
+                    int u=a[j+i],v=b[k+i];dot+=u*v;left+=u*u;right+=v*v;
+                }
+            }
+            best=Math.Max(best,dot/Math.Sqrt(1+left*right)-.014*(Math.Abs(dx)+Math.Abs(dy)));
+        }
+        return best;
+    }
+    // An item tooltip has a long gold top rule directly above a dark panel.
+    // Only use this clue below a still-visible head, never as identity evidence.
+    internal static bool TooltipBelow(byte[] pixels,int width,int height,Point p){
+        double scale=height/810d;
+        int step=Math.Max(1,(int)Math.Round(3*scale));
+        int lo=Math.Max(0,p.X-(int)(32*scale)),hi=Math.Min(width-1,p.X+(int)(32*scale));
+        int end=Math.Min(height-step,p.Y+(int)(74*scale));
+        for(int y=p.Y+(int)(38*scale);y<end;y++){
+            int count=0;
+            for(int x=lo;x<=hi;x+=step){
+                int j=4*(y*width+x),k=j+4*step*width;
+                int b=pixels[j],g=pixels[j+1],r=pixels[j+2];
+                if(r>86&&g>76&&r>b+26&&g>b+17&&r>=g&&
+                    pixels[k]<65&&pixels[k+1]<54&&pixels[k+2]<43)count++;
+            }
+            if(count>=13)return true;
+        }
+        return false;
+    }
+    // Read the bronze, silver or gold emblem immediately left of a friendly bar.
+    // Missing or ambiguous pixels mean unknown. Confirm again in a later frame.
+    internal static int Stars(byte[] data,int width,int height,Point bar){
+        if(height<540)return 0;
+        double scale=height/810d;
+        int silver=0,bronze=0,gold=0,dark=0;
+        for(int y=-4;y<4;y++)for(int x=-38;x<-25;x++){
+            int px=bar.X+(int)Math.Round(x*scale),py=bar.Y+(int)Math.Round(y*scale);
+            if(px<0||py<0||px>=width||py>=height)return 0;
+            int j=4*(py*width+px),b=data[j],g=data[j+1],r=data[j+2];
+            if(r<68&&g<70&&b<80)dark++;
+            if(r>89&&r>b+29&&g>b+10)bronze++;
+            if(b>107&&g>104&&r>85&&b>r&&b-r<90)silver++;
+            if(r>155&&g>132&&b<110&&r>g&&g>b+40)gold++;
+        }
+        if(dark<16)return 0;
+        if(gold>=26&&silver<6)return 3;
+        if(silver>=25&&bronze<9)return 2;
+        return bronze>=9&&bronze<38&&gold<12&&silver<14?1:0;
+    }
+    // Arena colour and equipment vary wildly across public clips. Compare
+    // just the six gradient bins below the item row, allowing vertical bob.
+    internal static double Shape(byte[] a,byte[] b){
+        double best=0;
+        for(int dy=-2;dy<=2;dy++)for(int dx=-1;dx<=1;dx++){
+            long ab=0,aa=0,bb=0;
+            for(int y=3;y<13;y++)for(int x=1;x<W-1;x++){
+                int j=(y*W+x)*D,k=j+D*(dy*W+dx);
+                int weight=(x>=3&&x<=7?3:1)*(y>=4&&y<=11?3:1);
+                int c=0,l=0,r=0;
+                for(int i=0;i<6;i++){int u=a[j+i],v=b[k+i];c+=u*v;l+=u*u;r+=v*v;}
+                ab+=weight*c;aa+=weight*l;bb+=weight*r;
+            }
+            best=Math.Max(best,ab/Math.Sqrt(1+(double)aa*bb)-.009*(Math.Abs(dx)+Math.Abs(dy)));
+        }
+        return best;
+    }
 }
 internal sealed class FeatureBook {
     internal sealed class Ref {public string Name;public byte[] Vector;}
     internal List<Ref> Pieces=new List<Ref>();
+    internal readonly List<Ref> Videos=new List<Ref>();
     public readonly Dictionary<string,float[]> Badges=new Dictionary<string,float[]>();
     public int Set,LocalCount;
     public FeatureBook(){
@@ -91,8 +171,13 @@ internal sealed class FeatureBook {
         }
         foreach(var v in Badges.Values)Normalize(v);
         // Optional locally trained exemplars. Keep the built-in model usable on cache damage.
+        LoadPack("local-looks.bin");
+        LoadPack("local-looks-extra.bin");
+        LoadPack("local-looks-video.bin",true);
+    }
+    void LoadPack(string file,bool video=false){
         try{
-            string path=Path.Combine(Db.Root,"local-looks.bin");
+            string path=Path.Combine(Db.Root,file);
             if(!File.Exists(path)||new FileInfo(path).Length>512*1024)return;
             using(var f=new BinaryReader(File.OpenRead(path),Encoding.UTF8)){
                 if(f.ReadString()!="local-looks-v1"||f.ReadInt32()!=Set)return;
@@ -104,7 +189,8 @@ internal sealed class FeatureBook {
                     extra.Add(entry);
                 }
                 if(f.BaseStream.Position!=f.BaseStream.Length)return;
-                Pieces.AddRange(extra);LocalCount=count;
+                if(video)Videos.AddRange(extra);
+                else {Pieces.AddRange(extra);LocalCount+=count;}
             }
         }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){}
     }

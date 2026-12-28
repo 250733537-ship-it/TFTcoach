@@ -75,10 +75,26 @@ public class AugmentBook {
     static string Key(string input){
         return Regex.Replace((input??"").Normalize(NormalizationForm.FormKC).ToUpperInvariant(),@"[^\p{L}\p{Nd}+]","").TrimStart('丨');
     }
-    public string Match(string raw){
+    public string Match(string raw,int peerTier=0){
         string k=Key(raw);if(k.Length<2)return "";
         var hits=Cards.Where(c=>Key(c.Name)==k).ToArray();
         if(hits.Length==1)return hits[0].Name;
+        // Some gold and prismatic names differ only by punctuation. Require
+        // an explicit mark or the matching tier of both other readable cards.
+        if(hits.Length>1){
+            bool emphatic=raw.Normalize(NormalizationForm.FormKC).Trim().EndsWith("!");
+            var safe=hits.Where(c=>(peerTier==0||c.Tier==peerTier)&&
+                c.Name.Normalize(NormalizationForm.FormKC).Trim().EndsWith("!")==emphatic).ToArray();
+            if(safe.Length==1&&(emphatic||peerTier>0))return safe[0].Name;
+            return "";
+        }
+        // Roman numerals on a title are often read as lowercase Ls. Only
+        // accept an exact, unique catalogue match after repairing the suffix.
+        if(k.Length>=4&&k.EndsWith("LL",StringComparison.Ordinal)){
+            var repaired=k.Substring(0,k.Length-2)+"II";
+            var roman=Cards.Where(c=>Key(c.Name)==repaired).Take(2).ToArray();
+            if(roman.Length==1)return roman[0].Name;
+        }
         if(k.Length>=4&&k[0]=='1')return Cards.Where(c=>Key(c.Name)==k.Substring(1)).Select(c=>c.Name).FirstOrDefault()??"";
         return "";
     }
@@ -112,7 +128,7 @@ public class AugmentBook {
                 bool fit=goal>=3||holder!=null;
                 set(fit?(now>=goal&&goal>0?56:holder!=null?99:Math.Min(96,68+goal*4)):team==null?57:20,
                     fit?(now>=goal&&goal>0?"已到目标档，先看能否再上一档，别重复拿转职。":
-                    (holder==null?"给非"+trait+"的上场棋子":"优先留给"+holder)+"，"+(now>0?"当前 "+now+"，":"")+"冲 "+goal+" "+trait+"。"):
+                    (holder==null?"给非"+trait+"的上场棋子":"优先留给"+holder)+"，"+(now>0?"当前 "+now+"，":"")+(goal>0?"冲 "+goal+" "+trait+"。":"补上"+trait+"羁绊。")):
                     team==null?"想走"+trait+"才拿，先确认能凑出下一档。":"目标阵容用不上这个转职，除非准备转阵。","纹章");
             }
             if(name.StartsWith("纵深")){
@@ -189,6 +205,7 @@ public class AugmentBook {
                 else if(a.Text.Contains("伤害增幅")||a.Text.Contains("攻击速度"))set(62,"先核对"+main+"能否稳定触发。前排扛不住时先补防御。","战斗");
                 else q.Reason=a.Text.Split('。').First()+"。先核对能否当场生效。";
             }
+            if(!list)AugmentGuide.Apply(d,team,r,q,carry,front);
         }
         var ordered=result.OrderByDescending(x=>x.Score);
         return list?ordered.Where(x=>!x.Uncertain).GroupBy(x=>x.Group).Select(g=>g.First()).Take(3).ToList():ordered.ToList();

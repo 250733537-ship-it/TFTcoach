@@ -48,11 +48,13 @@ public static class LiveEngine {
                 for(int i=0;i<bytes.Length-4;i+=388)if(bytes[i]+bytes[i+1]+bytes[i+2]>100){dark=false;break;}
                 if(dark)throw new Exception("画面全黑或不可读。请检查游戏窗口或使用无边框模式。");
                 f.Image=BitmapSource.Create(small.Width,small.Height,96,96,System.Windows.Media.PixelFormats.Bgr32,null,bytes,small.Width*4);f.Image.Freeze();
-                if(!f.Data.Draft&&session!=null)f.Data=session.Read(small,map,snap,f.Data,ct,bytes);
+                if(f.Data.Draft&&session!=null)session.PauseLearning();
+                else if(!f.Data.Draft&&session!=null)f.Data=session.Read(small,map,snap,f.Data,ct,bytes);
                 else if(!f.Data.Draft&&vision!=null){
                     try{f.Data=LocalSight.Scan(vision,key,small,snap,f.Data,ct);}
                     catch(Exception ex){f.Data.Notice="本机视觉未成功，已退回 OCR。"+ex.GetBaseException().Message;}
                 }
+                f.Data.AugmentImage=AugmentScan.Read(bytes,small.Width,small.Height,f.Data.Draft);
             }
             ct.ThrowIfCancellationRequested();
             f.Elapsed=sw.ElapsedMilliseconds;

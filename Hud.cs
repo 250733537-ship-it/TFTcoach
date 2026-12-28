@@ -23,7 +23,11 @@ public class Roi {
     public Rectangle Pixels(int w,int h){return Rectangle.Intersect(new Rectangle(0,0,w,h),new Rectangle((int)(X*w),(int)(Y*h),Math.Max(1,(int)Math.Round(W*w)),Math.Max(1,(int)Math.Round(H*h))));}
 }
 public class HudMap {
-    public Roi[] Areas=new[]{new Roi(.34,0,.31,.072),new Roi(.482,.791,.078,.065),new Roi(.134,.78,.129,.082),null,new Roi(.285,.949,.526,.05),
+    public bool AutoHealth=true;
+    // Five complete card cells. Their left-aligned names must stay inside the
+    // same cell as the artwork used to verify that a purchase occurred.
+    static Roi StandardShop(){return new Roi(358d/1440,781d/810,755d/1440,27d/810);}
+    public Roi[] Areas=new[]{new Roi(.34,0,.31,.072),new Roi(.482,.791,.078,.065),new Roi(.134,.78,.129,.082),null,StandardShop(),
         new Roi(.196,.26,.608,.379),new Roi(.17,.61,.656,.18),new Roi(.0052,.241,.0235,.493),new Roi(.054,.127,.105,.65)};
     public static readonly string[] Labels={"阶段","金币","等级","生命","商店五格","己方棋盘","备战席","装备区","羁绊栏"};
     static readonly string PathName=Path.Combine(Db.Root,"hud-regions.json");
@@ -31,18 +35,27 @@ public class HudMap {
         try{
             var m=Db.Json().Deserialize<HudMap>(File.ReadAllText(PathName));
             if(m.Areas.Length==5||m.Areas.Length==8)m.Areas=m.Areas.Concat(new HudMap().Areas.Skip(m.Areas.Length)).ToArray();
+            var old=m.Areas[4];
+            if(old!=null&&old.X==.285&&old.Y==.949&&old.W==.526&&old.H==.05)m.Areas[4]=StandardShop();
             if(m.Areas.Length==Labels.Length&&m.Areas.All(x=>x==null||x.Ok()))return m;
         }catch{}
         return new HudMap();
     }
     public void Save(){Db.Save(PathName,Db.Json().Serialize(this));}
-    public HudMap Copy(){return new HudMap{Areas=(Roi[])Areas.Clone()};}
+    public static bool DefaultShop(Roi shop){
+        var s=StandardShop();
+        return shop!=null&&Math.Abs(s.X-shop.X)<.00001&&Math.Abs(s.Y-shop.Y)<.00001&&Math.Abs(s.W-shop.W)<.00001&&Math.Abs(s.H-shop.H)<.00001;
+    }
+    public HudMap Copy(){return new HudMap{Areas=(Roi[])Areas.Clone(),AutoHealth=AutoHealth};}
 }
 public class Readout {
     public string Stage="";
     public int? Gold,Level,Hp;
     public int? Xp,NextXp;
     public string[] Augments=new string[0];
+    public string[] Chosen=new string[0];
+    internal AugmentScan AugmentImage;
+    public string PrepStage="";
     public bool Draft {get{return Augments.Length==3;}}
     public string[] Shop=new string[0],Board=new string[0],Bench=new string[0],Items=new string[0];
     public string Mode="Windows OCR",Notice="";
@@ -53,15 +66,41 @@ public class Readout {
     public bool ManualTraits;
     public PieceHit[] Locations=new PieceHit[0];
     public int MatchedTraits, Learned, Combatants;
+    public int AutoCount;
+    public string AutoNote="";
     public string[] BattleRoster=new string[0];
     public int VisualCatalog;
+    public bool Verifying;
+    internal bool RosterVote;
+    public string BoardEvent="";
+    public int Tracked,Classified;
     public bool[] EmptyOffers=new bool[5];
     internal byte[][] ShopArt;
     public bool Advanced,Obscured;
     public bool InCombat { get {return Combatants>=2||Advanced;} }
     public bool Partial { get {return InCombat||Obscured;} }
+    internal PieceHit[] ConfirmedField(){
+        if(!BoardCount.HasValue||Partial||Verifying||Draft)return null;
+        var hits=Locations.Where(x=>!x.Reserve&&x.Name!="").ToArray();
+        // Do not apply a detected badge to a manually entered or stale roster.
+        return hits.Select(p=>p.Name).SequenceEqual(Board)?hits:null;
+    }
+    internal int FieldRank(string name){
+        var hits=ConfirmedField();
+        return hits==null?0:hits.Where(x=>x.Name==name).Select(x=>x.Stars).DefaultIfEmpty().Max();
+    }
+    internal string FieldNames(){
+        var hits=ConfirmedField();
+        if(hits==null)return string.Join("、",Board);
+        return string.Join("、",hits.Select(p=>p.Name+(p.Stars>1?" "+p.Stars+"★":"")));
+    }
+    public string Equipped(){
+        var field=ConfirmedField();
+        if(field==null)return "";
+        return string.Join("，",field.Where(h=>h.Worn.Length>0).Select(h=>h.Name+" · "+string.Join("、",h.Worn)));
+    }
     public string UnitSummary(){
-        return "场上"+(BoardCount.HasValue?"约 "+BoardCount+" 个":"")+"  "+(Board.Length==0?"名称未知":string.Join("、",Board))+
+        return "场上"+(BoardCount.HasValue?"约 "+BoardCount+" 个":"")+"  "+(Board.Length==0?"名称未知":FieldNames())+
           "   /   备战"+(BenchCount.HasValue?"约 "+BenchCount+" 个":"")+"  "+(Bench.Length==0?"名称未知":string.Join("、",Bench));
     }
     public bool HasSignal(){return Draft||Stage!=""||Gold.HasValue||Level.HasValue||Hp.HasValue||Shop.Length>0||Board.Length+Bench.Length+Items.Length>0||BoardCount>0||BenchCount>0||TraitPanel.Count>0;}
@@ -175,8 +214,11 @@ public static class HudReader {
                                      (int)(frame.Height*(shop.Y-.030-.007*y)));
                 values[n++]=(byte)((c.R+c.G+c.B)/3);
             }
-            r.EmptyOffers[i]=r.Slots[i]==null&&values.Max()<58&&values.Max()-values.Min()<34&&values.Average(v=>(int)v)<36;
+            r.EmptyOffers[i]=r.Slots[i]==null&&BlankArt(values);
         }
+    }
+    internal static bool BlankArt(byte[] values){
+        return values!=null&&values.Length==48&&values.Max()<58&&values.Max()-values.Min()<34&&values.Average(v=>(int)v)<36;
     }
     static Roi Standard(int x,int y,int w,int h){return new Roi(x/1440d,y/810d,w/1440d,h/810d);}
     // A three-card panel has three aligned dark text wells. Do not pay for title OCR on the board.
@@ -195,15 +237,30 @@ public static class HudReader {
     static async Task<bool> ReadDraft(Bitmap frame,Readout result,Snapshot d,CancellationToken token){
         if(cn==null||!Dialog(frame))return false;
         var catalog=AugmentBook.For(d);if(catalog.Cards.Count==0)return false;
-        var boxes=Enumerable.Range(0,3).Select(i=>Standard(275+i*325,392,238,32)).ToArray();
         var names=new[]{"","",""};
-        foreach(bool threshold in new[]{true,false}){
+        var titles=new List<string>[3]{new List<string>(),new List<string>(),new List<string>()};
+        // A tight crop avoids the bright vertical card borders. Retry only
+        // unresolved slots on this exact frame, including after a reroll.
+        foreach(int pass in new[]{0,1,2}){
             token.ThrowIfCancellationRequested();
-            var lines=await Areas(frame,boxes,cn,threshold,false).ConfigureAwait(false);
-            for(int i=0;i<3;i++)if(names[i]=="")names[i]=catalog.Match(lines[i]);
-            if(names.All(n=>n!=""))break;
+            var unknown=Enumerable.Range(0,3).Where(i=>names[i]=="").ToArray();
+            if(unknown.Length==0)break;
+            int w=pass==0?213:pass==1?190:238,h=pass==0?41:pass==1?29:32;
+            var boxes=unknown.Select(i=>Standard(394+325*i-w/2,408-h/2,w,h)).ToArray();
+            var lines=await Areas(frame,boxes,cn,pass!=2,false).ConfigureAwait(false);
+            for(int i=0;i<unknown.Length;i++){
+                int slot=unknown[i];titles[slot].Add(lines[i]);names[slot]=catalog.Match(lines[i]);
+            }
+            if(names.Count(x=>x!="")==2){
+                var tiers=catalog.Cards.Where(c=>names.Contains(c.Name)).Select(c=>c.Tier).Distinct().ToArray();
+                int slot=Array.IndexOf(names,"");
+                if(tiers.Length==1)names[slot]=titles[slot].Select(s=>catalog.Match(s,tiers[0])).FirstOrDefault(s=>s!="")??"";
+            }
         }
+        var ambiguous=names.Where(n=>n!="").GroupBy(n=>n).Where(g=>g.Count()>1).Select(g=>g.Key).ToArray();
+        for(int i=0;i<names.Length;i++)if(ambiguous.Contains(names[i]))names[i]="";
         if(names.Where(s=>s!="").Distinct().Count()<2)return false;
+        result.Stage=HudGlyphs.Read(frame,Standard(568,2,39,22),true,true);
         result.Augments=names;result.Obscured=true;result.Mode="海克斯 · 本机 OCR";
         if(names.Contains(""))result.Notice="有一张没读清，先核对再选。";
         return true;
@@ -238,7 +295,10 @@ public static class HudReader {
         if(cn==null&&en==null)throw new Exception("请为 Windows 安装中文或英文 OCR 语言包。");
         HudGlyphs.Prepare(snap);var result=new Readout();var boxes=map.Areas.Take(4).ToArray();
         token.ThrowIfCancellationRequested();
-        if(await ReadDraft(frame,result,snap,token).ConfigureAwait(false))return result;
+        if(await ReadDraft(frame,result,snap,token).ConfigureAwait(false)){
+            if(boxes[3]==null&&map.AutoHealth)result.Hp=HudGlyphs.OwnHealth(frame,true);
+            return result;
+        }
         if(!await StandardStats(frame,result,boxes,token).ConfigureAwait(false))
             Stats(result,await Areas(frame,boxes,en??cn,true,false).ConfigureAwait(false));
         if(result.Stage==""||!result.Gold.HasValue||!result.Level.HasValue||(!result.Hp.HasValue&&boxes[3]!=null)){
@@ -248,11 +308,14 @@ public static class HudReader {
         if(result.Stage=="")result.Stage=HudGlyphs.Read(frame,boxes[0],true);
         if(!result.Gold.HasValue)result.Gold=Readout.Number(HudGlyphs.Read(frame,boxes[1],false),0,999);
         if(!result.Level.HasValue)result.Level=Readout.Number(HudGlyphs.Read(frame,boxes[2],false),1,11);
-        if(!result.Hp.HasValue)result.Hp=Readout.Number(HudGlyphs.Read(frame,boxes[3],false),0,250);
+        if(boxes[3]==null)result.Hp=map.AutoHealth?HudGlyphs.OwnHealth(frame,false):null;
+        else if(!result.Hp.HasValue)result.Hp=Readout.Number(HudGlyphs.Read(frame,boxes[3],false),0,250);
         var shop=map.Areas[4];
         if(shop!=null&&cn!=null){
             token.ThrowIfCancellationRequested();
-            var crops=Enumerable.Range(0,5).Select(i=>new Roi(shop.X+i*shop.W/5,shop.Y,shop.W/5,shop.H)).ToArray();
+            bool standard=HudMap.DefaultShop(shop);
+            var crops=Enumerable.Range(0,5).Select(i=>standard?Standard(362+i*151,782,113,24):
+                new Roi(shop.X+i*shop.W/5,shop.Y,shop.W/5,shop.H)).ToArray();
             var names=(await Areas(frame,crops,cn,true,true).ConfigureAwait(false)).Select(s=>Readout.ShopName(snap,s)).ToArray();
             if(names.Any(x=>x==null)){
                 token.ThrowIfCancellationRequested();
@@ -286,7 +349,7 @@ public static class HudReader {
                     g.DrawString(pair.Value+"  "+pair.Key,small,Brushes.White,96,206+row++*50);
                 for(int k=0;k<5;k++){
                     var text=names[k%names.Length];
-                    g.DrawString(text,font,Brushes.White,507+k*168,866,fmt);
+                    g.DrawString(text,small,Brushes.White,465+k*168,882,fmt);
                 }
             }
         }

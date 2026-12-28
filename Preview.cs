@@ -40,6 +40,11 @@ partial class Desk {
         for(int p=1;p<5;p++){
             Go(p);Paint(root,"view"+p,1220,810);
         }
+        foreach(SettingTab section in Enum.GetValues(typeof(SettingTab))){
+            OpenSettings(section);
+            Paint(root,"settings-"+section,1220,810);
+            Paint(root,"small-"+section,955,548);
+        }
         Go(5);Paint(root,"standby",1220,810);
         if(db.Set==19&&AugmentBook.For(db).Cards.Count>0){
             var sea=db.Teams.FirstOrDefault(t=>t.Units.Contains("塔莉垭")&&t.Units.Contains("格雷福斯"));
@@ -50,11 +55,23 @@ partial class Desk {
                 CompareAugments(sea,ex);
                 var test=new Readout{Stage="4-2",Level=7,Xp=8,NextXp=60,Gold=91,BoardCount=7,Mode="模拟示例",
                     Board=new[]{"俄洛伊","扎克","布隆","塔里克","雷克顿","辛德拉","悠米"},TraitPanel=new Dictionary<string,int>{{"海之歌",5}}};
-                latest=new ScanFrame{Data=test};Recompute(true);Paint(root,"tactics",1220,810);EndLive();
+                test.Hp=68;test.Items=new[]{"无用大棒","拳套","女神之泪"};
+                string hint=frameHint.Text;
+                frameHint.Text="教学示例  ·  备战阶段\n开始采集后，这里显示你的游戏画面。";
+                latest=new ScanFrame{Data=test};Recompute(true);EditPicks(null);
+                if(advice.Goal!=sea||advice.Match==null||advice.Match.GearFit==""||advice.Match.HexFit=="")
+                    throw new Exception("海克斯、装备与场上棋子匹配失败");
+                Paint(root,"tactics",1220,810);
+                Paint(BuildOverlayBody(),"turn-mini",388,386);miniGuide=null;overlayRecord=null;overlayAI=null;
+                Paint(root,"turn-small",955,548);
+                ToggleDetails(true);Paint(root,"turn-details",1220,810);ToggleDetails(true,1);ToggleDetails(true,2);ToggleDetails(false);
+                frameHint.Text=hint;EndLive();
+                if(used.Chosen.Length>0||pace.Shown.Goal!=null)throw new Exception("上局选择未清空");
             }
         }
         if(Environment.GetCommandLineArgs().Contains("--check-cpu")){
-            if(!Detector||!YoloCpu.Installed)throw new Exception("CPU detector missing");
+            if(!YoloCpu.Installed)throw new Exception("CPU detector missing");
+            SelectVisionForSession(4);SyncControls();
             using(var cpu=new VisionSession(5,true)){
                 using(var sample=HudReader.Sample(db)){
                     VisionSession.Trial(sample,db,true);

@@ -19,6 +19,8 @@ public sealed class VisionSession:IDisposable {
     readonly CpuBoard cpu;
     public VisionSession(int seconds){delay=seconds;}
     public VisionSession(int seconds,bool yolo,bool video=false):this(seconds){if(yolo)cpu=new CpuBoard{FromRecording=video};}
+    public void EnableLearning(){if(cpu!=null&&!cpu.FromRecording)cpu.SaveNewLooks=true;}
+    public void PauseLearning(){if(cpu!=null)cpu.BreakContinuity();}
     public bool Label(PieceHit hit,string name,Snapshot db){return cpu!=null&&cpu.Label(hit,name,db);}
     // Generated diagnostic labels are separate from capture and never saved as a game screenshot.
     public static void Trial(Bitmap bmp,Snapshot snap,bool detector=false){

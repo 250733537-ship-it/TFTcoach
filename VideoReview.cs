@@ -63,8 +63,9 @@ partial class Desk {
     static string VideoTime(long ms){return TimeSpan.FromMilliseconds(ms).ToString(@"hh\:mm\:ss\.fff");}
     async void OpenRecording(){
         if(recordJob!=null||stream!=null||importing)return;
+        if(liveRoot==null)BuildLive();
         var pick=new OpenFileDialog{Title="选择一段本机对局录像",Filter="MP4 录像|*.mp4",CheckFileExists=true};
-        if(Directory.Exists(recordPath.Text))pick.InitialDirectory=recordPath.Text;
+        if(Directory.Exists(recordingPrefs.Directory))pick.InitialDirectory=recordingPrefs.Directory;
         if(pick.ShowDialog(this)!=true)return;
         importing=true;SyncControls();
         var clip=new VideoReview();
@@ -74,7 +75,7 @@ partial class Desk {
         }catch(Exception ex){RecordMessage("无法读取录像 · "+ex.GetBaseException().Message,Gold);return;}
         finally{importing=false;SyncControls();}
         if(closing)return;
-        RecordMessage(RecordHelp);
+        RecordMessage("");
         ReviewWindow(clip,Path.GetFileName(pick.FileName)).ShowDialog();
     }
     Window ReviewWindow(VideoReview clip,string name){

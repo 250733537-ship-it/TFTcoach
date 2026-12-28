@@ -23,19 +23,22 @@ partial class Desk {
         var field=SelectList(HudMap.Labels,0,135);
         var hint=Txt("",13,Grey,false,9);
         var canvas=new Canvas{Width=1200,Height=1200.0*pic.PixelHeight/pic.PixelWidth,Background=new ImageBrush(pic),ClipToBounds=true,Cursor=Cursors.Cross};
-        string[] hints={"框住完整阶段，如 3-2。不要框入倒计时。","只框金币数字，留出三位数的宽度。","框住等级数字，避开升级经验分数。","仅框自己的生命数字。若排行榜位置会变，请禁用该区域，手动输入。","横向框住五张牌底部的名称行，从首张左侧到末张右侧，四条竖线应对齐卡片间隙。",
+        var autoHp=Small("自动定位生命",()=>{draft.Areas[3]=null;draft.AutoHealth=true;});
+        string[] hints={"框住完整阶段，如 3-2。不要框入倒计时。","只框金币数字，留出三位数的宽度。","框住等级数字，避开升级经验分数。","自动模式跟随右侧自己的大号血量牌。手动拖框会固定区域，排名变化时可能读到别人。","横向框住五张牌底部的名称行，从首张左侧到末张右侧，四条竖线应对齐卡片间隙。",
             "框住己方棋盘的四排棋子，排除对手区域和备战席。","横向框住备战席的全部格子，避开底部商店和棋盘。","默认左侧装备栏。紧贴第一个格子的左上角和第十格右下角框选整列，避开羁绊和聊天。",
             "框住左侧羁绊的当前人数和名称，包含所有可能出现的行。避开装备栏和聊天区。"};
         Action repaint=()=>{
             canvas.Children.Clear();int idx=field.SelectedIndex;
             for(int i=0;i<draft.Areas.Length;i++)if(i!=idx)Outline(canvas,draft.Areas[i],HudMap.Labels[i],Grey,i==4);
             Outline(canvas,draft.Areas[idx],HudMap.Labels[idx],Mint,idx==4);
-            hint.Text=hints[idx]+(draft.Areas[idx]==null?"   当前未启用":"");
+            autoHp.Visibility=idx==3?Visibility.Visible:Visibility.Collapsed;
+            hint.Text=hints[idx]+(draft.Areas[idx]!=null?"":idx==3&&draft.AutoHealth?"   自动定位中":"   当前未启用");
         };
+        autoHp.Click+=(s,e)=>repaint();
         field.SelectionChanged+=(s,e)=>repaint();
         var heading=new DockPanel();
         DockAt(heading,Btn("保存区域",()=>{try{draft.Save();regions=draft;w.DialogResult=true;}catch(Exception ex){hint.Text=ex.Message;}},true),Dock.Right);
-        heading.Children.Add(Row(field,Small("禁用此项",()=>{draft.Areas[field.SelectedIndex]=null;repaint();}),Small("全部恢复默认",()=>{draft=new HudMap();repaint();}),Label("  选择字段，在图中拖框",13,Mint)));
+        heading.Children.Add(Row(field,Small("禁用此项",()=>{draft.Areas[field.SelectedIndex]=null;if(field.SelectedIndex==3)draft.AutoHealth=false;repaint();}),autoHp,Small("全部恢复默认",()=>{draft=new HudMap();repaint();}),Label("  选择字段，在图中拖框",13,Mint)));
         DockAt(root,heading,Dock.Top,8);DockAt(root,hint);
         root.Children.Add(new Viewbox{Child=canvas,Stretch=Stretch.Uniform});
         Point? start=null;Roi previous=null;

@@ -6,15 +6,19 @@ using Counts=System.Collections.Generic.Dictionary<string,int>;
 public sealed class Lineup {
     public Team Team;
     public string[] Matches,Traits;
+    public string GearFit="",HexFit="";
     public double Score;
     public string Reason(){
         var bits=new List<string>();
         if(Matches.Length>0)bits.Add("场上契合 "+string.Join("、",Matches));
         if(Traits.Length>0)bits.Add("羁绊契合 "+string.Join("、",Traits));
+        if(GearFit!="")bits.Add("装备 "+GearFit);
+        if(HexFit!="")bits.Add("海克斯 "+HexFit);
         return string.Join("  ·  ",bits);
     }
-    public static List<Lineup> Rank(Snapshot data,string[] board,Counts active){
-        // This function intentionally has no access to the shop, bench, gold, or inventory.
+    public static List<Lineup> Rank(Snapshot data,string[] board,Counts active,Readout situation=null){
+        var fit=situation!=null&&(situation.Items.Length+situation.Worn.Length+situation.Chosen.Length>0)?
+            new LineupFit(data,situation):null;
         var units=new HashSet<string>(board);
         var rows=new List<Lineup>();
         foreach(var team in data.Teams){
@@ -32,7 +36,9 @@ public sealed class Lineup {
                 if(active[key]>=5&&target[key]>=active[key])score+=6;
                 if(active[key]>=5&&target[key]<=active[key]-2)score-=5;
             }
-            rows.Add(new Lineup{Team=team,Matches=hits,Traits=shared,Score=score});
+            var row=new Lineup{Team=team,Matches=hits,Traits=shared,Score=score};
+            if(fit!=null)fit.Apply(row,target);
+            rows.Add(row);
         }
         return rows.OrderByDescending(x=>x.Score).ThenByDescending(x=>x.Matches.Length)
             .ThenByDescending(x=>x.Team.Top4).ThenBy(x=>x.Team.Id,StringComparer.Ordinal).ToList();
@@ -52,7 +58,7 @@ public sealed class LineupHistory {
     long lastEvidence;
     LineupChoice shown;
     public void Clear(){current=pending=version="";stage=0;lastEvidence=0;shown=null;}
-    public LineupChoice Choose(Snapshot d,List<Lineup> ranked,Team pinned,string round,bool newFrame,long now,string hold=""){
+    public LineupChoice Choose(Snapshot d,List<Lineup> ranked,Team pinned,string round,bool newFrame,long now,string hold="",bool rosterVote=false,bool draft=false){
         string key=d.Set+"/"+d.CN+"/"+d.Patch;
         int nextStage=round.Length>0?round[0]-'0':0;
         if(version!=key||nextStage==1&&stage>=2)Clear();
@@ -63,7 +69,10 @@ public sealed class LineupHistory {
         }
         var old=d.Teams.FirstOrDefault(t=>t.Id==current);
         if(hold!=""){
-            pending="";
+            if(old!=null&&now-lastEvidence>(draft?105000:30000)){current=pending="";old=null;}
+            // The first newly seen hero can count toward the same two-frame
+            // switch. An occlusion or repaint must never confirm a pivot.
+            if(newFrame)pending=rosterVote&&old!=null&&ranked.Count>0?ranked[0].Team.Id:"";
             return shown=old==null?new LineupChoice{Why=hold+"，等待完整棋盘。",Held=true}:
                 Choice(ranked,old,hold+"，保留上次方向。",true);
         }
@@ -79,7 +88,7 @@ public sealed class LineupHistory {
         }
         if(old!=null&&leader.Team.Id!=current){
             var previous=ranked.FirstOrDefault(x=>x.Team.Id==current);
-            if(previous!=null&&leader.Score-previous.Score<1.5){
+            if(previous!=null&&leader.Score-previous.Score<2.5){
                 pending="";lastEvidence=now;
                 return shown=Choice(ranked,old,previous.Reason()+"  ·  匹配接近，保持方向",false);
             }

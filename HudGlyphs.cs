@@ -11,7 +11,7 @@ public static class HudGlyphs {
         public string Text;public byte[] Pixels;public double Ratio;
     }
     static string catalog;
-    static List<Shape> words=new List<Shape>(),digits=new List<Shape>();
+    static List<Shape> words=new List<Shape>(),digits=new List<Shape>(),healthDigits=new List<Shape>();
     static Rectangle Bounds(bool[,] mask,int a,int b){
         int x0=b,y0=mask.GetLength(1),x1=-1,y1=-1;
         for(int x=a;x<b;x++)for(int y=0;y<mask.GetLength(1);y++)if(mask[x,y]){
@@ -43,7 +43,7 @@ public static class HudGlyphs {
         }
         return new Shape{Pixels=pix,Ratio=box.Width/(double)box.Height};
     }
-    static void Add(Font font,string text,bool isWord){
+    static void Add(Font font,string text,bool isWord,List<Shape> extra=null){
         using(var b=new Bitmap(isWord?260:55,54,PixelFormat.Format32bppRgb)){
             using(var g=Graphics.FromImage(b)){
                 g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -51,7 +51,7 @@ public static class HudGlyphs {
             }
             var mask=Mask(b,new Rectangle(0,0,b.Width,b.Height),140);
             var v=Encode(mask,Bounds(mask,0,b.Width),isWord);
-            if(v!=null){v.Text=text;(isWord?words:digits).Add(v);}
+            if(v!=null){v.Text=text;(extra??(isWord?words:digits)).Add(v);}
         }
     }
     public static void Prepare(Snapshot data){
@@ -64,12 +64,18 @@ public static class HudGlyphs {
             foreach(char c in "0123456789")Add(f,c.ToString(),false);
             if(family=="Microsoft YaHei UI")foreach(string n in data.Heroes.Where(q=>q.Cost>0).Select(q=>q.Name).Distinct())Add(f,n,true);
         }
+        // The player's large badge uses heavier numerals than the shop HUD.
+        healthDigits.Clear();healthDigits.AddRange(digits);
+        foreach(var family in new[]{"Tahoma","Arial Black"})
+        foreach(var style in new[]{FontStyle.Bold,FontStyle.Regular})
+        using(var f=new Font(family,27,style,GraphicsUnit.Pixel))
+            foreach(char c in "0123456789")Add(f,c.ToString(),false,healthDigits);
         catalog=key;
     }
-    static string Find(Shape s,bool word){
+    static string Find(Shape s,bool word,List<Shape> samples=null){
         if(s==null)return null;
         double best=10,second=10;string text=null;
-        foreach(var a in word?words:digits){
+        foreach(var a in samples??(word?words:digits)){
             double aspect=Math.Abs(Math.Log(a.Ratio/s.Ratio));
             if(aspect>(word?.19:.38))continue;
             int total=0,diff=0;
@@ -103,10 +109,66 @@ public static class HudGlyphs {
         }
         return list;
     }
-    public static string Read(Bitmap source,Roi area,bool stage){
+    // Only the player's large badge has two long gold bars at this spacing.
+    // Its row moves with rank. Never use the smaller opponent labels or names.
+    internal static int? OwnHealth(Bitmap source,bool dim){
+        double scale=source.Height/1440d;
+        if(scale<.65||Math.Abs(source.Width/(double)source.Height-16/9d)>.015)return null;
+        int cx=source.Width-(int)Math.Round(148*scale),top=source.Height/8;
+        int side=(int)Math.Round(21*scale);
+        var strip=new Rectangle(cx-side,top,2*side,source.Height*2/3);
+        var gold=new bool[strip.Height];var dark=new bool[strip.Height];var row=new byte[strip.Width*4];
+        var scan=source.LockBits(strip,ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+        try{
+            for(int y=0;y<strip.Height;y++){
+                System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(scan.Scan0,y*scan.Stride),row,0,row.Length);
+                int count=0,background=0;
+                for(int i=0;i<row.Length;i+=4){
+                    int b=row[i],g=row[i+1],r=row[i+2];
+                    if(g<40&&r<43&&b<52)background++;
+                    if(dim?r>=43&&g>=34&&r+2>=g&&g>b*1.07&&r>b*1.16:
+                        r>85&&g>69&&r>g*1.06&&g>b*1.26&&r>b*1.55)count++;
+                }
+                gold[y]=count>=strip.Width*(dim?.54:.77);
+                dark[y]=background>=strip.Width*.8;
+            }
+        }finally{source.UnlockBits(scan);}
+        var centers=new List<int>();
+        int gap=(int)Math.Round(46*scale);
+        for(int y=1;y+gap+1<gold.Length;y++){
+            if(!gold[y]||!gold[y+gap]&&!gold[y+gap-1]&&!gold[y+gap+1])continue;
+            int halfGap=y+gap/2,margin=(int)Math.Round(15*scale);
+            if(!dark[halfGap-margin]||!dark[halfGap+margin])continue;
+            int mid=top+halfGap;
+            if(centers.Count==0||mid-centers.Last()>3*scale)centers.Add(mid);
+        }
+        int? result=null;
+        foreach(int cy in centers){
+            int half=(int)Math.Round(29*scale),height=(int)Math.Round(16*scale);
+            var crop=new Rectangle(cx-half,cy-height,2*half,2*height);
+            var votes=new List<int>();
+            foreach(int threshold in dim?new[]{54,57,60,62,69,82}:new[]{116,121,125,143,170,193}){
+                var mask=Mask(source,crop,threshold);
+                // The leader's glowing portrait can bleed into the right edge.
+                var chars=Parts(mask).Where(p=>p.Height>5*scale&&!(p.Right==2*half&&p.Left-half>17*scale&&p.Height>24*scale)).ToArray();
+                if(chars.Length<1||chars.Length>3||chars.Any(p=>p.Height<17*scale||p.Height>24*scale||
+                    Math.Abs(p.Top+p.Bottom-2*height)>7*scale||p.Width<6*scale||p.Width>19*scale))continue;
+                if(Math.Abs(chars.First().Left+chars.Last().Right-2*half)>8*scale)continue;
+                var nums=chars.Select(p=>Find(Encode(mask,p,false),false,healthDigits)).ToArray();
+                if(nums.Any(s=>s==null)||nums[0]=="0"&&nums.Length>1)continue;
+                int n=int.Parse(String.Concat(nums));
+                if(n<=250)votes.Add(n);
+            }
+            if(votes.Count<2||votes.Distinct().Count()!=1)continue;
+            if(result.HasValue)return null;
+            result=votes[0];
+        }
+        return result;
+    }
+    public static string Read(Bitmap source,Roi area,bool stage,bool dim=false){
         if(area==null)return "";
         var box=area.Pixels(source.Width,source.Height);
-        foreach(int threshold in new[]{174,135,211}){
+        foreach(int threshold in dim?new[]{59,51,68}:new[]{174,135,211}){
             var mask=Mask(source,box,threshold);
             var parts=Parts(mask);
             if(stage){

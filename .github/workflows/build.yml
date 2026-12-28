@@ -21,6 +21,12 @@ jobs:
       - name: Build
         shell: powershell
         run: .\build.ps1
+      - name: Test board recognition, learning and turn decisions
+        shell: powershell
+        run: .\build.ps1 -TestLearning -OutDir work\board-tests
+      - name: Test live Jev decisions without a model service
+        shell: powershell
+        run: .\test-jev.ps1
       - name: Package and generate SHA-256 manifest
         shell: powershell
         run: .\package.ps1

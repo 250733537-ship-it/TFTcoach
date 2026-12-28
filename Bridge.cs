@@ -9,12 +9,15 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 
 public class Settings {
     public int Mode=0, Minutes=30;
+    // Negative or zero defaults keep hardware-based selection for existing installs.
+    public int CaptureSource=0, CaptureSeconds=0, VisionMode=-1, ReadingSeconds=5;
     public string Endpoint="http://127.0.0.1:11434/v1",Model="";
-    public bool Sync=true, CheckUpdates=true, UpdateProxy=false;
+    public bool Sync=true, CheckUpdates=true, UpdateProxy=false, AutoLearn=true;
     public static string FileName=Path.Combine(Db.Root,"settings.json");
     public static Settings Load(){
         try{return Db.Json().Deserialize<Settings>(File.ReadAllText(FileName))??new Settings();}catch{return new Settings();}
     }
+    public Settings Copy(){return (Settings)MemberwiseClone();}
     public void Save(){Db.Save(FileName,Db.Json().Serialize(this));}
 }
 public static class Coach {
